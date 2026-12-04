@@ -24,6 +24,34 @@ $ GITHUB_TOKEN=ghp_... glassjail run -q -- env | grep -c TOKEN
 - **The policy** is a [JSON file](docs/POLICY.md) in your project. It is only used once you have approved its exact content, so the command can't loosen its own walls.
 - **When the command ends,** any background processes it left running are stopped.
 
+**Look back at what happened.** Every run is recorded, and `glassjail report` summarizes it:
+
+```console
+$ glassjail report
+Session   20261204-131232-77ba
+Command   sh -c "ls src >/dev/null; git status --short | wc -l"
+Result    exit 0 after 24ms
+Walls     on · built-in default policy · Landlock ABI 8
+
+Programs  4 runs of 4 programs
+      1  /usr/bin/git
+      ...
+
+Process tree
+  [29996] sh -c "ls src >/dev/null; git status --short | wc -l"
+  ├─ [30005] ls src
+  ├─ [30006] git status --short
+  └─ [30007] wc -l
+
+Timeline
+    +0.004s  exec [29996] /usr/bin/sh -c "ls src >/dev/null; git status --short | wc -l"
+    ...
+```
+
+- **`glassjail sessions`** lists past runs.
+- **`glassjail report <id>`** shows any one of them; `-json` gives machine-readable output.
+- **The recordings are kept private** in `~/.local/state/glassjail`, and a policy can never let the sandboxed command rewrite them.
+
 **Watch every program a command runs**, including everything its children start:
 
 ```console

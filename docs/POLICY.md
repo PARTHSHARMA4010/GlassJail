@@ -65,10 +65,13 @@ $ glassjail policy forget    # withdraw approval, e.g. after deleting the file o
   review it and run `glassjail policy trust` again.
 - **A trusted policy file is deleted:** `run` refuses instead of falling
   back to the built-in policy, which could be looser.
-- **A policy grants write access to GlassJail's trust list**
-  (`~/.config/glassjail`) or any folder containing it, such as your home
-  directory: the policy is rejected. Otherwise a sandboxed command could
-  approve its own changes.
+- **A policy grants write access to GlassJail's own state** (the trust list
+  in `~/.config/glassjail`, or the session recordings in
+  `~/.local/state/glassjail`), or to any folder containing them, such as
+  your home directory: the policy is rejected. Otherwise a sandboxed command
+  could approve its own changes or rewrite the record of what it did.
+- **A policy grants read access to the recordings:** `run` and `policy show`
+  print a warning, because recordings contain past command lines.
 
 Approvals are stored by content hash in `~/.config/glassjail/trusted.json`.
 
@@ -76,9 +79,9 @@ Approvals are stored by content hash in `~/.config/glassjail/trusted.json`.
 
 The default is meant for everyday development:
 - The project, temp directories, and common tool caches (`~/.cache`, `~/go`, `~/.npm`, `~/.cargo`) are writable.
-- System directories are readable and executable.
+- System directories, `~/.local/bin`, and `~/.local/lib` are readable and executable.
 - A few config files (`~/.gitconfig`, `~/.config/git`, `~/.config/go`) are readable.
-- **Everything else in your home directory is invisible**, including SSH keys, cloud credentials, and token files such as `~/.npmrc` or `~/.netrc`.
+- **Everything else in your home directory is invisible**, including SSH keys, cloud credentials, desktop keyrings, browser profiles, shell history, other projects, and token files such as `~/.npmrc` or `~/.netrc`. A test pins this list.
 - Environment variables are reduced to an allowlist, so tokens such as `GITHUB_TOKEN` don't reach the command.
 - The network is unrestricted. Per-destination network control arrives with the egress proxy (M3).
 

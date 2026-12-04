@@ -13,7 +13,7 @@ issues. [PLAN.md](PLAN.md) holds the high-level design.
 | M1 Visibility | ✅ Done (2026-12-04) | `glassjail run` logs every program the command executes |
 | M2 Walls | ✅ Done (2026-12-04) | Trusted JSON policy, Landlock confinement, env scrubbing, cleanup |
 | M3 Doorman + network | ⏭️ Next | Egress proxy, approvals, `glassjail watch` |
-| M4 Flight recorder | ⏳ Planned | SQLite event store, `sessions`, `report` |
+| M4 Flight recorder | ✅ Done (2026-12-04, ahead of M3) | Session store, `sessions`, `report` |
 | M5 Control room | ⏳ Planned | Web dashboard, HTML report |
 | M6 Hardening | ⏳ Planned | Race-free emulation, fuzzing, benchmarks |
 | M7 Intent vs reality | ⏳ Planned | Agent hook adapters, tool-call attribution |
@@ -47,6 +47,8 @@ turns any skip into a failure).
 | D11 | Policy files are trusted by content hash (direnv model). A changed policy, or a deleted trusted one, stops `run`. A policy may not grant write access to the trust store | The sandboxed command can write its project, including its policy |
 | D12 | Network is unrestricted unless the policy has a `network` section | Landlock TCP rules are port-only (they can't single out loopback), so a default port list would break local test servers. Per-destination control is M3's proxy |
 | D13 | When the main process exits, leftover processes get SIGTERM, then SIGKILL after 2 s. The supervisor is a child subreaper and detects the main process's exit with `waitid(WNOWAIT)` | A session must not outlive its command; `cmd.Wait` alone blocks while leftovers hold output pipes |
+| D14 | The flight recorder is a directory per session: `session.json` (replaced atomically) plus an append-only `events.jsonl`, under `$XDG_STATE_HOME/glassjail/sessions`, mode 0700/0600 | Standard library only (I1); append-only logs survive crashes and are easy to inspect. A database can be added later if querying needs it |
+| D15 | GlassJail's own state (trust list, recordings) is guarded: write access through a policy is refused, and read access to recordings triggers a warning | A confined command must not approve its own policy or rewrite its own record |
 
 ## Milestones
 
@@ -124,11 +126,28 @@ Review findings fixed before commit:
 - [ ] `glassjail watch` terminal control room; allow once / session / always; timeout means deny
 - [ ] PTY passthrough for interactive agents
 
-### M4 Flight recorder
+### M4 Flight recorder ✅
 
-- [ ] SQLite schema: sessions, processes, events, approvals; single writer, WAL
-- [ ] `glassjail sessions`, `glassjail report`
-- [ ] File-write events; protected paths inside the project
+Built ahead of M3; it records whatever event kinds exist, so M3's network
+events will flow into it unchanged.
+
+- [x] Session store (`internal/record`, D14): start / record / finish, list newest first, find by "last", ID, or unique prefix; crash-incomplete sessions shown as such
+- [x] Every `glassjail run` is recorded by default (`-no-record` to opt out); metadata includes policy source and digest, kernel, and Landlock ABI
+- [x] `glassjail sessions`: table of past runs
+- [x] `glassjail report [-json] [-all] [session]` (`internal/report`): program counts, process tree, timeline; missing-path lookups counted but hidden
+- [x] Guarded state (D15)
+- [x] Default policy narrowed from `~/.local` to `~/.local/bin` and `~/.local/lib`. `~/.local/share` holds desktop keyrings, and `~/.local/state` holds the recordings. A test pins 17 private locations as unreachable by default
+- [x] Tests: store round trip, permissions, ordering, prefix lookup, path-like IDs rejected, report building and rendering, truncation, guarded-state refusals and warnings
+
+Acceptance (dev VM): recorded `sh` pipeline and `go build` sessions; `sessions`
+lists them newest first; `report` shows programs, tree, and timeline.
+
+Review findings fixed before commit:
+- Sessions started in the same second were ordered by their random ID suffix, so "last" could pick the wrong one. They are now sorted by exact start time
+- Sub-second durations displayed as "0s"
+
+Moved to after M3: file-write events and protected paths inside the project.
+They depend on the doorman intercepting file operations.
 
 ### M5 Control room (web)
 
@@ -158,7 +177,7 @@ Review findings fixed before commit:
 
 | # | Issue | Impact | Plan |
 |---|---|---|---|
-| I1 | Go module proxy unreachable from the current development network | Blocks third-party libraries | Resolve before the M3 TUI and M4 SQLite work, or build those on the standard library |
+| I1 | Go module proxy unreachable from the current development network | Blocks third-party libraries | M4 built on the standard library (D14); M3's terminal UI will be too unless this is resolved |
 | I2 | ~~Policy file format~~ | | Resolved: JSON (D10) |
 | I3 | Current kernels expose Landlock ABI 8: no pathname-UNIX-socket (ABI 9) or UDP (ABI 10) rules | Those channels aren't confined yet | M3 doorman intercepts `connect`/`sendto`; Landlock rules switch on automatically on newer kernels |
 | I4 | ~~Leftover processes~~ | | Resolved: D13 |
@@ -174,4 +193,6 @@ Review findings fixed before commit:
   M1 completed: `glassjail run` with exec events, JSON Lines output, exit
   status and signal propagation. M2 completed: trusted JSON policies,
   Landlock walls (filesystem, exec, TCP, scoping), env scrubbing, descriptor
-  hygiene, leftover cleanup, `policy` commands.
+  hygiene, leftover cleanup, `policy` commands. M4 completed ahead of M3:
+  session recording, `sessions`, `report`, guarded GlassJail state, narrower
+  default policy.
