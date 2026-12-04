@@ -58,8 +58,13 @@ func (w *connectWatcher) verdict(a sandbox.ConnectAttempt) sandbox.ConnectVerdic
 	case a.Err != nil:
 		return sandbox.ConnectVerdict{Reason: "the destination could not be read"}
 
+	// GlassJail's own channels are allowed without being recorded. The
+	// proxy's port still has to be pinned where the policy restricts the
+	// network: the kernel's rules are by port only, so an unpinned
+	// approval could be raced into a connection to that port on another
+	// host.
 	case w.silent(a):
-		return sandbox.ConnectVerdict{Allow: true, Reason: "GlassJail's own channel"}
+		return sandbox.ConnectVerdict{Allow: true, Pin: w.network != nil && a.Addr.IsValid(), Reason: "GlassJail's own channel"}
 
 	// Local sockets are governed by the filesystem walls on kernels that
 	// support it, and by scoping for named ones. Record them either way:
@@ -82,7 +87,9 @@ func (w *connectWatcher) verdict(a sandbox.ConnectAttempt) sandbox.ConnectVerdic
 			}
 		}
 		if action, rule := w.rules.Decide(a.Addr.Addr().String(), port); action == hostrule.Allow {
-			return sandbox.ConnectVerdict{Allow: true, Reason: "rule: " + rule}
+			// The policy chose this destination over others, so the
+			// supervisor connects to it itself: see sandbox.ConnectVerdict.
+			return sandbox.ConnectVerdict{Allow: true, Pin: true, Reason: "rule: " + rule}
 		}
 		// A prompt naming a bare address is not something a person can
 		// judge, so unlisted direct destinations are refused rather than asked about.
@@ -100,7 +107,7 @@ func (w *connectWatcher) verdict(a sandbox.ConnectAttempt) sandbox.ConnectVerdic
 				Reason: fmt.Sprintf("the policy does not allow connections to port %d", a.Addr.Port()),
 			}
 		}
-		return sandbox.ConnectVerdict{Allow: true, Reason: "allowed port"}
+		return sandbox.ConnectVerdict{Allow: true, Pin: true, Reason: "allowed port"}
 
 	default:
 		return sandbox.ConnectVerdict{Allow: true, Reason: "the policy does not restrict the network"}

@@ -19,3 +19,7 @@ node_modules/
 # OS / editor
 .DS_Store
 .idea/
+
+# Browser-test output
+web/test-results/
+web/playwright-report/

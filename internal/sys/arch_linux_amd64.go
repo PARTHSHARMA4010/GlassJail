@@ -31,6 +31,7 @@ const (
 	SysLink      = 86
 	SysSymlink   = 88
 	SysMkdir     = 83
+	SysRmdir     = 84
 
 	AuditArch = 0xC000003E // AUDIT_ARCH_X86_64
 	RejectX32 = true       // x32-ABI calls reuse numbers and would bypass the filter

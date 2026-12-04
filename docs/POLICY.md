@@ -1,15 +1,23 @@
 # Policy reference
 
-A policy decides what a command run by `glassjail run` may do.
+A policy decides what a command run by `glassjail run` may do. There are
+two ways it is enforced, and the difference is worth understanding.
 
-Most of it is enforced by the kernel (Linux Landlock), so it holds even for
-a program built to work around it: where the command may read, write, and
-run programs, and which TCP ports it may use. The rest — the paths in
-`protect`, and the per-destination network rules — GlassJail decides by
-intercepting system calls, because no kernel rule can express them. Those
-decisions refuse exactly, but an approval is a statement about what was
-asked for rather than a guarantee; each section below says which kind it
-is, and [Limits](#limits) collects them.
+**The kernel's rules (Linux Landlock)** cover where the command may read,
+write, and run programs, and which TCP ports it may use. They are installed
+before the command starts, cannot be removed, and hold even if GlassJail
+has a bug.
+
+**GlassJail's own decisions** cover what no kernel rule can express: the
+paths in `protect`, which sit inside a directory the command may otherwise
+write, and the per-destination network rules. For these, GlassJail pauses
+the system call, decides, and then **carries the call out itself** with the
+arguments it checked — opening the file and handing back the descriptor,
+connecting the command's own socket, sending the datagram. The kernel never
+runs the call, so a refusal and an approval are both exact: there is no
+second reading of the path or address for a program to race. The few calls
+that cannot be carried out this way are refused instead, and
+[Limits](#limits) lists them.
 
 ## Where the policy comes from
 
@@ -97,17 +105,23 @@ turn the whole mechanism off.
 
 **What it costs.** Read-only opens are filtered out inside the kernel, so
 the thousands of files a build reads never reach GlassJail. Only calls that
-mean to change something are inspected. Measured on a full Go rebuild of
-this project: 4.8 s unsandboxed, 4.8 s inside the walls with nothing
-protected, 5.1 s with everything watched — about 5%. Run-to-run variation
-is around 0.2 s, so treat it as "a few per cent", not a precise figure.
+mean to change something are inspected, and those GlassJail performs itself. Measured on a full Go rebuild of
+this project, best of five runs each: 6.08 s unsandboxed, 6.21 s inside the
+walls with nothing protected, 6.24 s with every change watched and
+performed by GlassJail. An earlier set on a quieter machine gave 4.8, 4.8
+and 5.1 s. Run-to-run variation is around 0.2 s — about the size of the
+difference — so treat the cost as "a few per cent", not a precise figure.
 
-**What it does not do.** A refusal is exact: the call never runs. But the
-path is read from the calling process's memory, and a program could change
-it immediately afterwards, so this protects against a program that writes
-where it should not, rather than one built to defeat the check. Paths
-*outside* the walls are a different matter: those the kernel refuses
-outright.
+**Why the answer holds.** The path comes out of the calling process's
+memory, which it can rewrite the moment the answer is given — so GlassJail
+does not hand the call back to the kernel. It performs the operation
+itself, against a descriptor for the directory it checked, by the name
+within it, with symbolic links refused. A program that rewrites the path in
+a loop from a second thread used to land on the protected file about 7% of
+the time; it now never does, and there is a test that says so.
+
+Paths *outside* the walls are a different matter again: those the kernel
+refuses outright, whatever GlassJail decides.
 
 **Two channels had to be closed for any of this to mean anything.** Both are
 refused with `ENOSYS`, the error a kernel too old to have them gives, which
@@ -117,12 +131,11 @@ is what callers check for before falling back to ordinary calls.
   queue, and the kernel carries it out without those operations passing
   through the filter — so a program could simply ask io_uring instead.
   Refused whenever the walls are on.
-- **openat2.** It is the one call that keeps its open flags in memory rather
-  than in a register, and the kernel reads that memory again when the call
-  is allowed to continue. A decision made from flags that say "read only"
-  would therefore not be sound: another thread could change them first.
-  Refused while files are watched, and programs that use it fall back to
-  `openat`, whose flags are a register the kernel tests itself.
+- **openat2.** It is the one call that keeps its open flags, and its own
+  resolution rules, in memory rather than in registers. Neither the
+  decision nor a faithful re-run of the call can be based on memory the
+  process can rewrite, so it is refused while files are watched; programs
+  that use it fall back to `openat`, whose flags are in a register.
 
 With `-no-walls`, both behave as they do outside.
 
@@ -202,12 +215,21 @@ judged by the same rules as TCP. A policy with a proxy does not, since the
 proxy resolves names itself.
 
 Without this, such a connection just failed inside the command with no
-explanation. Refusals are exact: the call never runs. An approval lets the call
-continue, and the kernel's own port rules still apply to it, so an approval
-cannot widen what the walls allow — but because the address is read from the
-calling process's memory, which that process could change afterwards, an
-approval is a statement about what was asked for rather than a guarantee about
-where the connection ends up. The walls remain the boundary.
+explanation. Both answers are exact. A refusal means the call never runs. An
+approval means GlassJail borrows the command's own socket and connects it to
+the address it checked, so the connection ends up where the decision said —
+and the kernel's port rules still apply to the result, so an approval can
+never widen what the walls allow.
+
+Where the policy restricts nothing, there is no decision to enforce and the
+kernel runs the call as it would without GlassJail; the event is recorded
+either way.
+
+Two consequences of GlassJail making the connection. A signal arriving
+while a slow connection is being made no longer interrupts it, so a program
+that retries sees `EISCONN` — which is what a restarted `connect` reports
+for a socket that is already connected. And a blocking connection holds one
+of the supervisor's decision slots until it finishes.
 
 Connections to sockets on this machine (a container daemon's, for example) are
 recorded too, with their paths, and listed separately in the report.
@@ -290,10 +312,10 @@ The default is meant for everyday development:
 
 ## Limits
 
-- **The kernel's own port rules are by port only:** a port in `connect` is reachable on every host. The destination rules narrow that for connections GlassJail sees, but as described above, an approved connection is not a guarantee about where it ends up. That is why the strict policy opens no direct ports.
+- **The kernel's own port rules are by port only:** a port in `connect` is reachable on every host as far as the kernel is concerned. The destination rules narrow that, and GlassJail makes the connection itself so that the narrowing holds. That is still why the strict policy opens no direct ports: a port nobody opens needs no rule.
 - **Programs that ignore the proxy settings can't reach the network.** Most tools honor `HTTPS_PROXY` (curl, git, npm, pip, Go, and many others); those that don't now get a clear refusal instead of an unexplained failure. SSH and database protocols need a `connect` entry for their port.
-- **UDP is judged by watching calls, not by the kernel.** Both routes are covered — connecting, and sending a datagram that carries its destination — so a refusal is exact. But as with everything decided this way, an *approval* is a statement about what was asked for. Landlock ABI 10 could enforce UDP ports in the kernel; GlassJail does not use it yet, and `glassjail doctor` lists UDP under what it decides by watching rather than under what the kernel enforces.
-- **Connections to UNIX sockets on this machine are recorded, not restricted.** Landlock ABI 9 could restrict them by path; that is not used yet either, so a socket inside the walls can be reached and the connection appears in the report. Signal and abstract-socket scoping *is* kernel-enforced, from ABI 6.
+- **UDP is GlassJail's decision, not the kernel's.** Both routes are covered — connecting, and sending a datagram that carries its destination — and where the policy restricts the destination, GlassJail sends the datagram itself. Two shapes cannot be sent that way and are refused instead: a message carrying ancillary data, which may be a descriptor, and a multi-message `sendmmsg`, whose per-message results would have to be written back into the process's memory. Landlock ABI 10 could enforce UDP ports in the kernel; GlassJail does not request it, and `glassjail doctor` says so.
+- **Connections to UNIX sockets on this machine are left to the walls.** The filesystem rules decide which socket files the command can reach, so GlassJail records the connection and lets the kernel make it; performing it in the supervisor would hand the command a socket the walls had refused, since the supervisor is not inside them. Landlock ABI 9 could restrict them by path as well, which GlassJail does not request. Signal and abstract-socket scoping *is* kernel-enforced, from ABI 6.
 - **Allowed file changes stop being recorded after 20,000 in one session.** A large build writes tens of thousands of files, and past that the list stops being worth its size; the report says so where it happens. Refusals are always recorded.
 - **GlassJail can't run inside another GlassJail session.** The kernel allows one supervisor per process tree.
 - **Policy files created by an earlier version** keep the path lists they were created with. `glassjail policy upgrade` lists what later versions added and adds it on request, leaving the rest of the file alone.

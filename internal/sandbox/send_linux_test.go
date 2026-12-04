@@ -10,6 +10,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
@@ -77,36 +78,50 @@ func TestDatagramDestinationsAreJudged(t *testing.T) {
 
 	for _, how := range []string{"sendto", "sendmsg", "sendmmsg"} {
 		for _, allow := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/allow=%v", how, allow), func(t *testing.T) {
-				var mu sync.Mutex
-				var seen []ConnectAttempt
-				r := runWith(t, Options{
-					Argv: []string{exe},
-					Env:  []string{helperEnv + "=" + how + ":" + target, "GORACE=atexit_sleep_ms=0"},
-					OnConnect: func(a ConnectAttempt) ConnectVerdict {
-						mu.Lock()
-						seen = append(seen, a)
-						mu.Unlock()
-						return ConnectVerdict{Allow: allow, Errno: syscall.EACCES}
-					},
-				})
-				want := helperOK
-				if !allow {
-					want = helperDenied
-				}
-				if r.code != want {
-					t.Errorf("exit = %d, want %d\nstderr: %s", r.code, want, r.stderr)
-				}
+			// With pin, the policy named the destination, so the
+			// supervisor sends the datagram itself rather than letting the
+			// kernel read the address again. A multi-message send cannot
+			// be carried out that way and is refused instead.
+			for _, pin := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/allow=%v/pin=%v", how, allow, pin), func(t *testing.T) {
+					var mu sync.Mutex
+					var seen []ConnectAttempt
+					r := runWith(t, Options{
+						Argv: []string{exe},
+						Env:  []string{helperEnv + "=" + how + ":" + target, "GORACE=atexit_sleep_ms=0"},
+						OnConnect: func(a ConnectAttempt) ConnectVerdict {
+							mu.Lock()
+							seen = append(seen, a)
+							mu.Unlock()
+							return ConnectVerdict{Allow: allow, Pin: pin, Errno: syscall.EACCES}
+						},
+					})
+					want := helperOK
+					if !allow || (pin && how == "sendmmsg") {
+						want = helperDenied
+					}
+					if r.code != want {
+						t.Errorf("exit = %d, want %d\nstderr: %s", r.code, want, r.stderr)
+					}
+					if want == helperOK {
+						conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+						buf := make([]byte, 16)
+						k, _, err := conn.ReadFrom(buf)
+						if err != nil || string(buf[:k]) != "hello" {
+							t.Errorf("the datagram did not arrive: %q, %v", buf[:k], err)
+						}
+					}
 
-				mu.Lock()
-				defer mu.Unlock()
-				found := slices.ContainsFunc(seen, func(a ConnectAttempt) bool {
-					return a.Datagram && a.Addr.String() == target
+					mu.Lock()
+					defer mu.Unlock()
+					found := slices.ContainsFunc(seen, func(a ConnectAttempt) bool {
+						return a.Datagram && a.Addr.String() == target
+					})
+					if !found {
+						t.Errorf("the destination %s was not reported as a datagram; saw %+v", target, seen)
+					}
 				})
-				if !found {
-					t.Errorf("the destination %s was not reported as a datagram; saw %+v", target, seen)
-				}
-			})
+			}
 		}
 	}
 }

@@ -32,28 +32,28 @@ func TestProtections(t *testing.T) {
 	}
 }
 
-// Nothing in Protections may be a channel GlassJail only watches: a ✓ from
-// doctor has to mean the kernel enforces it. These two names moved to
-// Watched when it turned out no code requested the newer Landlock rights.
-func TestProtectionsOmitsWatchedChannels(t *testing.T) {
+// Nothing in Protections may be a decision GlassJail makes itself: a ✓ from
+// doctor has to mean the kernel enforces it. UDP moved to Supervised when it
+// turned out no code requested the newer Landlock rights.
+func TestProtectionsOmitsSupervisedDecisions(t *testing.T) {
 	for _, f := range []Features{{}, {LandlockABI: 12, SeccompNotif: true}} {
 		for _, p := range Protections(f) {
-			for _, bad := range []string{"UDP", "UNIX"} {
+			for _, bad := range []string{"UDP", "destination"} {
 				if strings.Contains(p.Name, bad) {
-					t.Errorf("Protections lists %q, which GlassJail decides by watching calls", p.Name)
+					t.Errorf("Protections lists %q, which GlassJail decides and performs itself", p.Name)
 				}
 			}
 		}
-		if len(Watched(f)) == 0 {
-			t.Error("Watched is empty")
+		if len(Supervised(f)) == 0 {
+			t.Error("Supervised is empty")
 		}
 	}
 }
 
 // On a kernel old enough to lack the right, the note says so rather than
 // suggesting a rule GlassJail could have used.
-func TestWatchedNotesTheKernel(t *testing.T) {
-	old, recent := Watched(Features{LandlockABI: 8}), Watched(Features{LandlockABI: 12})
+func TestSupervisedNotesTheKernel(t *testing.T) {
+	old, recent := Supervised(Features{LandlockABI: 8}), Supervised(Features{LandlockABI: 12})
 	for i := range old {
 		if old[i].Name != recent[i].Name {
 			t.Fatalf("Watched reordered between kernels: %q vs %q", old[i].Name, recent[i].Name)

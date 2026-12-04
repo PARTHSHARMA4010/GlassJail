@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -27,6 +29,12 @@ const (
 	ioctlNotifRecv    = 0xc0502100
 	ioctlNotifSend    = 0xc0182101
 	ioctlNotifIDValid = 0x40082102
+	// _IOW('!', 3, struct seccomp_notif_addfd), Linux 5.9+. The SEND flag
+	// (5.14+) installs the descriptor and answers the call with its number
+	// in one step, so there is no moment where one has happened and not
+	// the other.
+	ioctlNotifAddfd = 0x40182103
+	addfdFlagSend   = 1 << 1 // SECCOMP_ADDFD_FLAG_SEND
 )
 
 // ErrGone means the target is no longer paused in the notified call: it was
@@ -54,6 +62,15 @@ type response struct {
 	Val   int64
 	Error int32
 	Flags uint32
+}
+
+// addfd mirrors struct seccomp_notif_addfd.
+type addfd struct {
+	ID        uint64
+	Flags     uint32
+	SrcFd     uint32
+	NewFd     uint32
+	NewFdFlag uint32
 }
 
 type sockFprog struct {
@@ -177,6 +194,107 @@ func (l *Listener) Deny(n *Notification, errno syscall.Errno) error {
 	return l.ioctl(ioctlNotifSend, unsafe.Pointer(&r))
 }
 
+// Return finishes the paused call with value, without the kernel running
+// it. It is how the supervisor answers a call it carried out itself: the
+// decision and the effect are then the same act, which no amount of
+// changing memory afterwards can separate.
+func (l *Listener) Return(n *Notification, value int64) error {
+	r := response{ID: n.ID, Val: value}
+	return l.ioctl(ioctlNotifSend, unsafe.Pointer(&r))
+}
+
+// GiveFd installs fd in the paused target and finishes the call with the
+// descriptor number as its result, both in one kernel operation.
+//
+// It is how the supervisor answers an open it performed itself: the process
+// receives a descriptor for the file the policy was asked about, and the
+// kernel never resolves a path of its own, so there is nothing to race.
+// cloexec sets FD_CLOEXEC on the descriptor the process receives.
+func (l *Listener) GiveFd(n *Notification, fd int, cloexec bool) error {
+	a := addfd{ID: n.ID, Flags: addfdFlagSend, SrcFd: uint32(fd)}
+	if cloexec {
+		a.NewFdFlag = syscall.O_CLOEXEC
+	}
+	// SEND needs a target descriptor number to report; with SETFD unset the
+	// kernel picks the lowest free one, as open would.
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(l.fd), ioctlNotifAddfd, uintptr(unsafe.Pointer(&a)))
+	for errno == syscall.EINTR {
+		_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, uintptr(l.fd), ioctlNotifAddfd, uintptr(unsafe.Pointer(&a)))
+	}
+	if errno != 0 {
+		return fmt.Errorf("seccomp: add descriptor: %w", errno)
+	}
+	return nil
+}
+
+// BorrowFd duplicates one of the target's descriptors into this process, so
+// the supervisor can act on the very object the paused call named — a
+// socket, or a directory a path is relative to. The target is pinned by a
+// pidfd before the notification is revalidated, which is what proves the
+// descriptor came from the process that is paused and not from another one
+// that reused its PID.
+//
+// The caller closes the returned descriptor. It refers to the same open
+// file as the target's, so work done on it is work done on theirs.
+func (l *Listener) BorrowFd(n *Notification, targetFd int) (int, error) {
+	if targetFd < 0 {
+		return -1, syscall.EBADF
+	}
+	fd, err := borrow(int(n.Pid), targetFd)
+	if err != nil {
+		return -1, err
+	}
+	if !l.Valid(n) {
+		syscall.Close(fd)
+		return -1, ErrGone
+	}
+	return fd, nil
+}
+
+// borrow duplicates descriptor targetFd out of thread tid.
+//
+// A notification names the thread that made the call, and plenty of calls
+// come from threads: curl resolves names on one, so every borrow from it
+// failed until this looked past the thread to its process. Descriptors
+// belong to the process, and pidfd_open takes a process, so the fallback
+// asks the thread's own group leader — after checking that the descriptor
+// number means the same open file there, since a thread can in principle
+// have been given a table of its own.
+func borrow(tid, targetFd int) (int, error) {
+	fd, err := sys.GetFD(tid, targetFd)
+	if err == nil {
+		return fd, nil
+	}
+	leader, lerr := threadGroupOf(tid)
+	if lerr != nil || leader == tid {
+		return -1, err
+	}
+	mine, err1 := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", tid, targetFd))
+	theirs, err2 := os.Readlink(fmt.Sprintf("/proc/%d/fd/%d", leader, targetFd))
+	if err1 != nil || err2 != nil {
+		return -1, err
+	}
+	if mine != theirs {
+		return -1, fmt.Errorf("descriptor %d of thread %d is not its process's: %q against %q",
+			targetFd, tid, mine, theirs)
+	}
+	return sys.GetFD(leader, targetFd)
+}
+
+// threadGroupOf returns the process a thread belongs to.
+func threadGroupOf(tid int) (int, error) {
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", tid))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		if rest, ok := strings.CutPrefix(line, "Tgid:"); ok {
+			return strconv.Atoi(strings.TrimSpace(rest))
+		}
+	}
+	return 0, errors.New("no Tgid line in /proc status")
+}
+
 // Memory reads the address space of a paused target. Every read is followed
 // by a validity check, so data from a target that was interrupted or exited
 // (and whose PID may have been reused) is never returned.
@@ -293,6 +411,16 @@ func (m *Memory) readFull(buf []byte, addr uint64) error {
 type Verdict struct {
 	Allow bool
 	Errno syscall.Errno // returned to the caller when Allow is false; default EPERM
+	// Done says the supervisor carried the call out itself, with the
+	// arguments it checked, and Value is what the caller gets back. The
+	// kernel then never runs the call, so there is nothing left for the
+	// calling process to change after the decision. Allow is ignored.
+	Done  bool
+	Value int64
+	// Answered says the paused call has already been replied to — by
+	// GiveFd, which installs a descriptor and answers in one operation.
+	// Nothing further is sent.
+	Answered bool
 }
 
 // maxDeciding bounds the decisions running at once. A decision can take a
@@ -334,7 +462,12 @@ func (l *Listener) Serve(decide func(*Notification) Verdict) error {
 // longer wants (the target was interrupted or exited) is not an error.
 func (l *Listener) respond(n *Notification, v Verdict) {
 	var err error
-	if v.Allow {
+	if v.Answered {
+		return
+	}
+	if v.Done {
+		err = l.Return(n, v.Value)
+	} else if v.Allow {
 		err = l.Continue(n)
 	} else {
 		errno := v.Errno

@@ -32,7 +32,9 @@ sh: 1: cannot create .git/hooks/pre-commit: Permission denied
 glassjail: session 20261204-214250-20fd recorded (2 events): glassjail report 20261204-214250-20fd
 ```
 
-A git hook fires on your next commit; `.envrc` runs when you enter the directory. The kernel's walls cannot express "this directory, except that file", so GlassJail watches the calls that change a file — and only those that mean to write, which costs a few per cent on a full rebuild and nothing when nothing is protected.
+A git hook fires on your next commit; `.envrc` runs when you enter the directory. The kernel's walls cannot express "this directory, except that file", so GlassJail inspects the calls that change a file — and only those that mean to write, which costs a few per cent on a full rebuild and nothing when nothing is protected.
+
+When it allows one, **it performs the call itself** and hands back the result. That is what makes the answer hold: if the kernel ran the call, it would resolve the path a second time, out of memory the program can rewrite in the meantime. In a test that rewrites the path from a second thread while opening in a loop, 26 of 400 opens used to land on the protected file. Now none do.
 
 - **The walls** limit where the command may read, write, and run programs, and which network destinations it may reach.
 - **The policy** is a [JSON file](docs/POLICY.md) in your project. It is only used once you have approved its exact content, so the command can't loosen its own walls.
@@ -169,16 +171,16 @@ The dashboard is built into the repository, so building needs only Go. On macOS,
 
 One static binary, and `go.mod` lists **no dependencies**: the kernel interfaces (Landlock, seccomp user-notification), the BPF filter, the egress proxy, and the sockets are all standard library and hand-written syscall wrappers. The dashboard is React, built into the binary, so installing needs only Go.
 
-About 10,000 lines of Go and 6,700 of tests, which exercise the real kernel interfaces rather than mocks, on both amd64 and arm64 in CI. [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) records every design decision and why it was made, including the ones that turned out to be wrong.
+About 10,900 lines of Go and 7,300 of tests, which exercise the real kernel interfaces rather than mocks, on both amd64 and arm64 in CI — including four that race the sandbox from a second thread to prove a decision cannot be outrun, and two that drive the dashboard in a real browser. [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) records every design decision and why it was made, including the ones that turned out to be wrong.
 
 ## What it does not do
 
 Worth knowing before you rely on it:
 
 - **The walls are the boundary.** Landlock enforces where a command may read, write, and run programs, and which ports it may use. That holds even if GlassJail has a bug.
-- **Decisions made by watching system calls are not the same thing.** Protected paths inside the project, per-destination network rules, and approvals all work by intercepting calls. A *refusal* is exact — the call never runs. An *approval* is a statement about what was asked for, not a guarantee of what happens next, because the arguments live in the calling program's memory. It protects against a program doing the wrong thing, not one built to defeat the check.
+- **What the walls cannot express, GlassJail enforces by doing the work itself.** A protected path inside the project, a per-destination network rule, an answer you gave to a prompt: for these, GlassJail intercepts the call, decides, and then performs it with the arguments it checked — opening the file and handing back the descriptor, connecting the program's own socket, sending the datagram. The kernel never runs the call, so a refusal and an approval are both exact; there is no second resolution for a program to race. A few calls cannot be done that way and are refused instead (below).
 - **It cannot read inside an allowed connection.** The proxy tunnels HTTPS without decrypting it, so it records which host was reached and how many bytes moved, never the content. Exfiltration to a destination you allowed is not prevented.
-- **The channels that would get round the watching are refused, not watched.** `io_uring` and `openat2` fail with `ENOSYS` while GlassJail is watching, which is what their callers check for before falling back to calls it can judge. A program that insists on either does not work inside the walls.
+- **Some calls are refused rather than performed.** `io_uring` and `openat2` fail with `ENOSYS` while GlassJail is watching — the first does file and network work the filter never sees, the second keeps its flags in memory the program can rewrite. Both have callers that fall back to calls GlassJail can judge. A datagram carrying a descriptor, or a multi-message send, is refused where the policy restricts its destination. A program that insists on any of these does not work inside the walls.
 - **It does not run inside another GlassJail session**, and v1 is Linux only.
 
 [docs/POLICY.md](docs/POLICY.md) has the full list.

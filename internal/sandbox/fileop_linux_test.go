@@ -53,6 +53,7 @@ func TestFileSyscallNumbers(t *testing.T) {
 		{sys.SysLink, []uintptr{p, p}},
 		{sys.SysSymlink, []uintptr{p, p}},
 		{sys.SysMkdir, []uintptr{p, 0}},
+		{sys.SysRmdir, []uintptr{p}},
 	} {
 		if entry.nr >= 0 {
 			args[entry.nr] = entry.args
@@ -76,6 +77,30 @@ func TestFileSyscallNumbers(t *testing.T) {
 		}
 		if errno == 0 {
 			t.Errorf("syscall %d (%s) unexpectedly succeeded", call.nr, call.kind)
+		}
+	}
+}
+
+// Every row must say what its call does, or the supervisor would try to
+// perform it as an open: actOpen is the zero value, so a forgotten field
+// would be silent.
+func TestFileTableNamesEveryAction(t *testing.T) {
+	allowed := map[string][]fileAct{
+		FileWrite:     {actOpen},
+		FileTruncate:  {actTruncate},
+		FileDelete:    {actUnlink},
+		FileRename:    {actRename},
+		FileLink:      {actLink, actSymlink},
+		FileCreateDir: {actMkdir},
+	}
+	for _, call := range fileSyscalls {
+		acts, ok := allowed[call.kind]
+		if !ok {
+			t.Errorf("syscall %d has kind %q, which no action covers", call.nr, call.kind)
+			continue
+		}
+		if !slices.Contains(acts, call.act) {
+			t.Errorf("syscall %d (%s) has action %d, want one of %v", call.nr, call.kind, call.act, acts)
 		}
 	}
 }

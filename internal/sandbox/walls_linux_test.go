@@ -60,6 +60,16 @@ func runHelper(spec string) int {
 		return int(errno)
 	case "openat2":
 		return int(openat2Errno(arg))
+	case "raceconnect":
+		return raceConnect(arg)
+	case "raceopen":
+		return raceOpen(arg)
+	case "racerename":
+		return raceRename(arg)
+	case "racesend":
+		return raceSend(arg)
+	case "threadconnect":
+		return threadConnect(arg)
 	case "delete":
 		err = os.Remove(arg)
 	case "rename":

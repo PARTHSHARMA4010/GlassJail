@@ -35,32 +35,30 @@ func Protections(f Features) []Protection {
 	}
 }
 
-// Watch is a channel GlassJail decides by intercepting system calls rather
-// than by a kernel rule, with a note on why.
-type Watch struct {
+// Supervision is a decision no kernel rule can express, which GlassJail
+// therefore makes itself, with a note on why.
+type Supervision struct {
 	Name string
 	Note string
 }
 
-// Watched lists what GlassJail decides by watching calls on any kernel. A
-// refusal is exact, because the call never runs; an approval is a statement
-// about what was asked for, because the arguments live in the calling
-// process's memory. The last two name newer Landlock rights that could
-// enforce them instead, which GlassJail does not request yet — so doctor
-// reports them here rather than as kernel-enforced protections, even on a
-// kernel that has them.
-func Watched(f Features) []Watch {
-	udp, unix := "Landlock ABI 10 could enforce it", "Landlock ABI 9 could enforce it"
+// Supervised lists what GlassJail decides by intercepting a system call and
+// then carrying it out itself, rather than letting the kernel run the call
+// it has just read the arguments of.
+//
+// Performing it is what makes the decision hold: a path or an address the
+// kernel resolves a second time, from memory the process can rewrite, need
+// not be the one that was judged. So a refusal is exact and so is an
+// approval. Where the call cannot be performed faithfully — io_uring,
+// openat2, a message carrying a descriptor — it is refused instead.
+func Supervised(f Features) []Supervision {
+	udp := "Landlock ABI 10 could enforce it, which GlassJail does not request"
 	if f.LandlockABI < 10 {
 		udp = "no kernel rule below Landlock ABI 10"
 	}
-	if f.LandlockABI < 9 {
-		unix = "no kernel rule below Landlock ABI 9"
-	}
-	return []Watch{
+	return []Supervision{
 		{"Protected paths inside the project", "no Landlock rule can express it"},
 		{"Per-destination network rules", "the kernel's rules are by port only"},
 		{"UDP destinations", udp},
-		{"Pathname UNIX socket destinations", unix},
 	}
 }

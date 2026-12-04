@@ -81,6 +81,7 @@ type FileOp struct {
 	OtherPath     string
 	OtherResolved string
 	Flags         uint32 // open flags, where the call has them
+	Mode          uint32 // permissions for a file the call may create
 	// ReadOnly marks a call whose flags turn out not to change anything
 	// after all. The kernel filter already tests those flags, so this
 	// should never be true; checking it again means a mistake in the
@@ -210,6 +211,11 @@ type ConnectVerdict struct {
 	// Reason is recorded and shown to the person; for example
 	// "the policy sends network traffic through the proxy".
 	Reason string
+	// Pin says the policy chose this destination over others, so the
+	// supervisor must carry the call out itself rather than let the kernel
+	// read the address again. Where the policy restricts nothing, there is
+	// nothing to enforce and the kernel runs the call as before.
+	Pin bool
 }
 
 // ConnectEvent records a connection a process tried to open itself.

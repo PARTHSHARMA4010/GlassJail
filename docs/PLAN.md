@@ -32,10 +32,10 @@ Existing agent sandboxes are static cages: you write rules, and violations get b
 ## 3. Design principles
 
 - **Kernel walls first.** Anything that must hold even if GlassJail has a bug is enforced by Landlock.
-- **Supervisor for judgment.** Context-aware and human-in-the-loop decisions run in the supervisor, which fails closed.
+- **Supervisor for judgment, and for the work.** Context-aware and human-in-the-loop decisions run in the supervisor, which fails closed — and then performs the call itself, so that a decision read from a process's memory cannot be undone by rewriting that memory.
 - **Least privilege by default.** Scrubbed environment, no inherited secrets. The default policy leaves the network alone; `policy init -strict` routes it all through the proxy.
 - **Local and private.** The dashboard and proxy listen on 127.0.0.1 only, and sandboxed processes cannot reach the approval channel.
-- **Honest limits.** Documentation separates kernel-guaranteed, supervisor-enforced, and out-of-scope behavior.
+- **Honest limits.** Documentation separates kernel-guaranteed, supervisor-enforced, and out-of-scope behaviour, and `glassjail doctor` prints the same division for the kernel in front of it.
 - **Graceful degradation.** `glassjail doctor` reports which protections the running kernel supports.
 
 ## 4. Architecture

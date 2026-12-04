@@ -25,21 +25,24 @@ Enforced by the kernel
   ✓ Signal and abstract-socket scoping       (Landlock ABI 6)
   ✓ Interactive approvals (doorman)          (seccomp user-notify)
 
-Decided by watching system calls
+Enforced by GlassJail, which performs the call itself
   · Protected paths inside the project       (no Landlock rule can express it)
   · Per-destination network rules            (the kernel's rules are by port only)
   · UDP destinations                         (no kernel rule below Landlock ABI 10)
-  · Pathname UNIX socket destinations        (no kernel rule below Landlock ABI 9)
-  A refusal is exact. An approval says what was asked for, not what follows.
+  The kernel never runs these calls, so a refusal and an approval are both exact.
+  Calls that cannot be performed this way are refused: io_uring, openat2.
 ```
 
-The two lists are the point of the command. Everything above holds even if
-GlassJail has a bug; everything below is a decision GlassJail makes by
-intercepting a system call, which refuses exactly but cannot promise what
-happens after an approval. Nothing appears under "enforced by the kernel"
-that GlassJail does not actually ask the kernel for — a newer kernel can
-restrict UDP ports and UNIX socket paths, and until GlassJail uses those
-rules they stay in the lower list.
+The two lists are the point of the command. The first holds even if
+GlassJail has a bug: those rules are installed in the kernel before the
+command starts. The second is what no kernel rule can express, so GlassJail
+pauses the call, decides, and then performs it itself with the arguments it
+checked — which is why an approval there is as exact as a refusal.
+
+Nothing appears in the first list that GlassJail does not actually ask the
+kernel for. A newer kernel can restrict UDP ports; until GlassJail requests
+that rule, UDP stays in the second list, where a test fails if the kernel
+turns out to be newer than the code knows about.
 
 ## 2. Set up the project
 

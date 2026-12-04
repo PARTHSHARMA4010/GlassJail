@@ -97,3 +97,18 @@ func TestRestrictReads(t *testing.T) {
 		t.Errorf("parent lost access to %s: %v", forbidden, err)
 	}
 }
+
+// A kernel newer than this package knows about is worth hearing about: it
+// may be able to enforce something GlassJail currently decides by watching
+// system calls, such as UDP ports or UNIX socket paths. The fix is to read
+// what the new version added and request it, not to guess.
+func TestKernelIsNotNewerThanThisPackageKnows(t *testing.T) {
+	abi := ABI()
+	if abi == 0 {
+		t.Skip("Landlock is unavailable")
+	}
+	if abi > KnownABI {
+		t.Errorf("this kernel supports Landlock ABI %d, but this package knows up to %d: "+
+			"check what the newer versions added (see docs/IMPLEMENTATION.md, I3)", abi, KnownABI)
+	}
+}

@@ -27,6 +27,7 @@ case they fail.
 | Create or start the VM | `make vm` |
 | Shell inside the VM (same path as the checkout) | `make vm-shell` |
 | Full test suite inside the VM | `make test-vm` |
+| The dashboard in a real browser | `make test-browser` (once: `cd web && npx playwright install chromium` inside the VM) |
 | Fuzz a parser | `go test -run xxx -fuzz FuzzParse ./internal/policy/` (or `./internal/hostrule/`) |
 | Build the dashboard | `make web` |
 | Check the committed dashboard matches its source | `make web-check` |
@@ -45,6 +46,13 @@ so builds inside the VM see host edits immediately.
 only Go, and `go install` gives a working binary. CI rebuilds the dashboard and
 fails if the committed output no longer matches the source, so run `make web`
 and commit the result whenever you change `web/`.
+
+`make test-browser` drives both of them in headless Chromium: it builds
+GlassJail, records a session, and checks the page renders with no console
+errors, that the link's key is moved into a cookie and stripped from the
+address, and that a request without it gets a 401. Every fault this
+dashboard has had was a browser fault invisible to the Go tests, which is
+what those tests are for. CI runs them on every push.
 
 The same build serves two purposes:
 

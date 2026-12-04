@@ -31,6 +31,7 @@ const (
 	SysLink      = -1
 	SysSymlink   = -1
 	SysMkdir     = -1
+	SysRmdir     = -1
 
 	AuditArch = 0xC00000B7 // AUDIT_ARCH_AARCH64
 	RejectX32 = false

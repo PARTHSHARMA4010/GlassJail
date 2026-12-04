@@ -29,11 +29,12 @@ func doctor(w io.Writer, f kernel.Features) int {
 	fmt.Fprintln(w, "\nEnforced by the kernel")
 	printProtections(w, f, "  ")
 
-	fmt.Fprintln(w, "\nDecided by watching system calls")
-	for _, watch := range kernel.Watched(f) {
-		fmt.Fprintf(w, "  · %-40s (%s)\n", watch.Name, watch.Note)
+	fmt.Fprintln(w, "\nEnforced by GlassJail, which performs the call itself")
+	for _, s := range kernel.Supervised(f) {
+		fmt.Fprintf(w, "  · %-40s (%s)\n", s.Name, s.Note)
 	}
-	fmt.Fprintln(w, "  A refusal is exact. An approval says what was asked for, not what follows.")
+	fmt.Fprintln(w, "  The kernel never runs these calls, so a refusal and an approval are both exact.")
+	fmt.Fprintln(w, "  Calls that cannot be performed this way are refused: io_uring, openat2.")
 
 	if f.LandlockABI < 1 || !f.SeccompNotif {
 		fmt.Fprintln(w, "\nCore protections are missing; GlassJail cannot sandbox agents on this system.")

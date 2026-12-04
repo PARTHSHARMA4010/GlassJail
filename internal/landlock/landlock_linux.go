@@ -65,6 +65,15 @@ func ABI() int {
 	return int(v)
 }
 
+// KnownABI is the highest Landlock version whose rights this package knows
+// about. A kernel reporting more has gained restrictions GlassJail does not
+// request — nothing breaks, but something it could enforce in the kernel is
+// being decided in the supervisor instead, or not at all. A test fails when
+// that happens, so the gap is noticed rather than silently inherited;
+// guessing at the numbers of rights that cannot be tested here would be
+// worse than not asking for them.
+const KnownABI = 8
+
 // FSRights returns every filesystem right known to ABI version abi.
 func FSRights(abi int) uint64 {
 	if abi < 1 {

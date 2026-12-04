@@ -121,8 +121,9 @@ glassjail doctor
 ```
 
 Reports the kernel, the Landlock ABI, which protections this machine
-enforces, and which channels GlassJail decides by watching system calls
-instead. Exits non-zero when the core protections are missing.
+enforces itself, and which decisions GlassJail makes and carries out on its
+own because no kernel rule can express them. Exits non-zero when the core
+protections are missing.
 
 ## version
 

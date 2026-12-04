@@ -4,8 +4,11 @@ package sandbox
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
+	"strconv"
+	"syscall"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/seccomp"
 )
@@ -100,3 +103,71 @@ func trimNUL(b []byte) []byte {
 // Borrowing the target's descriptor to ask the kernel worked only some of
 // the time, so the same destination appeared with and without it, and the
 // destination and port already say what matters.
+
+// sockaddrOf rebuilds the destination the supervisor decided about, so the
+// connection is made to that address and not to whatever the calling
+// process's memory holds by now.
+//
+// Only IP addresses are rebuilt. A local socket is left to the kernel: the
+// filesystem walls decide which socket files the command may reach, and the
+// supervisor is not inside those walls, so performing such a connection on
+// the command's behalf would hand it one the kernel had refused.
+func sockaddrOf(a ConnectAttempt) (syscall.Sockaddr, bool) {
+	if !a.Addr.IsValid() || a.UnixPath != "" || a.Abstract {
+		return nil, false
+	}
+	ip := a.Addr.Addr()
+	if ip.Is4() {
+		return &syscall.SockaddrInet4{Port: int(a.Addr.Port()), Addr: ip.As4()}, true
+	}
+	sa := &syscall.SockaddrInet6{Port: int(a.Addr.Port()), Addr: ip.As16()}
+	if zone := ip.Zone(); zone != "" {
+		if scope, err := strconv.Atoi(zone); err == nil {
+			sa.ZoneId = uint32(scope)
+		}
+	}
+	return sa, true
+}
+
+// connectFor completes a paused connect itself, using the address the
+// policy approved.
+//
+// This is what makes an approval a boundary rather than a statement. The
+// alternative — letting the kernel run the call — means the kernel reads
+// the address out of the process's memory a second time, and another thread
+// can have changed it in between. Here the supervisor borrows the process's
+// own socket and connects that socket to the address it checked, so the
+// decision and the connection are the same act.
+//
+// Two consequences worth knowing. The call runs in the supervisor, so a
+// signal arriving while a slow connection is being made no longer
+// interrupts it; a process that retries sees EISCONN, which is what a
+// restarted connect reports for a socket that is already connected. And a
+// blocking connect holds one of the supervisor's decision slots for as long
+// as it takes.
+func connectFor(l *seccomp.Listener, n *seccomp.Notification, a ConnectAttempt) (seccomp.Verdict, error) {
+	sa, ok := sockaddrOf(a)
+	if !ok {
+		return seccomp.Verdict{Allow: true}, nil // left to the kernel and its walls
+	}
+	fd, err := l.BorrowFd(n, int(int32(n.Data.Args[0])))
+	if err != nil {
+		return seccomp.Verdict{}, err
+	}
+	defer syscall.Close(fd)
+
+	switch err := syscall.Connect(fd, sa); {
+	case err == nil:
+		return seccomp.Verdict{Done: true}, nil
+	case errors.Is(err, syscall.EINPROGRESS), errors.Is(err, syscall.EALREADY):
+		// A non-blocking socket: the connection is under way on the
+		// process's own socket, and this is the answer it expects.
+		return seccomp.Verdict{Errno: syscall.EINPROGRESS}, nil
+	default:
+		var errno syscall.Errno
+		if !errors.As(err, &errno) {
+			errno = syscall.EACCES
+		}
+		return seccomp.Verdict{Errno: errno}, nil
+	}
+}

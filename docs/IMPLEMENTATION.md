@@ -3,7 +3,7 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-05 · **Current milestone:** none; v0.1.0 released
+**Last updated:** 2026-12-05 · **Current milestone:** M9 (enforcement), after v0.1.0
 
 ## Status at a glance
 
@@ -18,6 +18,7 @@ issues. [PLAN.md](PLAN.md) holds the high-level design.
 | M6 Hardening | ✅ Done (2026-12-05) | Connection and file interception, profiles, `policy suggest`, io_uring closed, fuzzing, benchmarks, security review |
 | M7 Intent vs reality | ✅ Done (2026-12-05) | Tool-call announcements, attribution, unannounced-activity reporting |
 | M8 v1.0 | ✅ Done (2026-12-05) | Licence, version stamping, release workflow, walkthrough, command reference, audit and its eleven fixes, v0.1.0 published |
+| M9 Enforcement | ✅ Done (2026-12-05) | The supervisor performs the calls it allows, so an approval is as exact as a refusal (I6, I16); browser tests for the dashboard (I12, I13) |
 
 ## Verified environment
 
@@ -37,7 +38,7 @@ turns any skip into a failure).
 | D1 | Pure Go, no cgo; syscall wrappers live in-repo (`internal/sys`, `internal/seccomp`, `internal/landlock`) | One static binary; every kernel interaction is visible and reviewable |
 | D2 | Launcher pattern: the supervisor re-executes its own binary, which applies restrictions on a locked OS thread and execs the target from that same thread | Go can't run code between fork and exec; seccomp and Landlock apply per thread, so no all-thread sync is needed |
 | D3 | Listener handoff via `pidfd_getfd` | Passing the fd never depends on system calls the filter might intercept |
-| D4 | Landlock is the security boundary; seccomp notify provides visibility and decisions. `Continue` is used only where Landlock still bounds the outcome; race-sensitive decisions get supervisor-side emulation (M6) | seccomp_unotify(2): notification alone is not a security mechanism, because arguments in memory can change after inspection |
+| D4 | Landlock is the security boundary; seccomp notify provides visibility and decisions. `Continue` is used only where Landlock still bounds the outcome, and the supervisor performs the call wherever its own decision is what stands between the command and the thing (M9, D57) | seccomp_unotify(2): notification alone is not a security mechanism, because arguments in memory can change after inspection |
 | D5 | Seccomp programs are unit-tested with an in-repo classic-BPF interpreter | Filter logic is testable on any OS, without a kernel |
 | D6 | Standard library only until a dependency is clearly needed | Small attack surface; see open issue I1 |
 | D7 | `go 1.24` in `go.mod` | Builds with older toolchains, with no toolchain download |
@@ -83,6 +84,14 @@ turns any skip into a failure).
 | D47 | An agent announces its tool calls over a datagram socket of their own, whose address the session puts in `GLASSJAIL_TOOL_SOCKET` and whose directory the walls grant | The approval channel deliberately refuses callers inside the sandbox, so announcements need a separate channel with a separate purpose: it accepts claims rather than granting anything. Datagrams arrive whole, never block the agent, and cannot be rewritten afterwards |
 | D48 | Announcements grant nothing. Every action is decided exactly as it would be in silence; a call's label only marks the record | A confined command can say anything. The feature's worth comes from comparing claims against the record, which requires the record to be independent of the claims |
 | D49 | Events carry the tool call that was open when they happened; the rest are counted as unannounced | The number worth looking at is how much happened the agent never mentioned, which only exists if attribution is per-event |
+| D57 | A decision GlassJail makes about a path or an address is carried out by the supervisor, which performs the call itself and answers with the result | The kernel reads those arguments a second time, out of memory the process can rewrite in between, so an approval it ran was a statement about what was asked for rather than about what happened. Measured: 26 of 400 opens, 30 of 400 connections and 29 of 400 datagrams used to land on the refused target when a second thread rewrote it; now none do |
+| D58 | An allowed open is performed with openat2 and RESOLVE_NO_SYMLINKS on the already-resolved path, and the descriptor is handed over with SECCOMP_IOCTL_NOTIF_ADDFD | Resolving the path again would let a component be replaced by a symbolic link after the check. Installing the descriptor and answering the call is one kernel operation, so there is no moment where one has happened without the other |
+| D59 | Other file operations are performed against a descriptor for the directory the policy saw, by the name within it | unlink, rename, link, symlink, mkdir and truncate have no descriptor to return, so the directory is what gets pinned. `rmdir` joined the watched calls at the same time: on amd64 it was missing, so a protected directory could be removed unseen |
+| D60 | Enforcement happens only where the policy actually chooses — `ConnectVerdict.Pin` | With no network section there is nothing to enforce, and performing every connection would change signal behaviour and cost a slot for no benefit. The proxy's own port is pinned even though it is GlassJail's own channel, because the kernel's port rule is by port only and would otherwise allow that port on another host |
+| D61 | A datagram the policy restricts is sent by the supervisor; one carrying ancillary data, or a multi-message send, is refused instead | A descriptor in ancillary data cannot be copied between processes, and `sendmmsg` writes a result per message back into the caller's memory. Refusing is honest; an approval that cannot be enforced is not |
+| D62 | A borrowed descriptor is looked up through the thread's process when the thread itself has no pidfd | A notification names the thread that made the call, and `pidfd_open` takes a thread-group leader. curl resolves names on a thread of its own, so every lookup it made was refused until this existed. The descriptor's identity is compared between thread and process first, in case a thread was given a table of its own |
+| D63 | The dashboard is tested in a real browser, against both the live server and a saved report | Every fault it has had was a browser fault invisible to Go: a page that threw on `sessionStorage` from a file, a script that ran before its mount point existed, a stylesheet served as plain text, a policy that refused the page's own inline script. The test reproduces the last of those when the fix is removed |
+| D64 | Landlock rights newer than this package knows about are not guessed at; a test fails when the kernel has them | The numbers and semantics of a right that cannot be tested here would be a guess, and a wrong bit in a ruleset is worse than a documented gap. `KnownABI` plus a failing test turns an invisible gap into a loud one |
 | D51 | Policy paths are resolved through symbolic links once, at setup, before anything compares them | The kernel resolves the path an operation names before GlassJail sees it. Comparing it against an unresolved policy path refused every change in a project reached through a link (a home directory on another disk, a dotfiles layout), and let a `protect` entry quietly not apply |
 | D52 | `openat2` is refused with ENOSYS while files are watched, as io_uring already was | It is the one call whose open flags live in memory rather than a register, and the kernel reads that memory again when the call continues: a decision made from flags that said "read only" was not sound. Its callers fall back to `openat`, whose flags the kernel tests itself |
 | D53 | The egress proxy refuses a caller it cannot identify, instead of serving it | The proxy has no password because npm and others do not send one; identification is what replaces it. A check that treats "cannot tell" as yes is not a check — any other process on the machine could use the sandbox's egress and raise prompts |
@@ -249,7 +258,7 @@ Done:
 
 - [x] **Protected paths and file visibility** (D36-D40): `filesystem.protect` refuses changes to paths that run later on the user's machine, which the kernel's allowlist cannot express. Argument tests in the kernel filter keep it affordable
 - [x] Fuzzing for the policy parser and the destination-pattern parser; both survived roughly 28 million inputs with no failure
-- [x] Benchmarks, published in POLICY.md: full Go rebuild 4.8 s unsandboxed, 4.8 s inside the walls, 5.1 s with file watching (about 5%); `git status` unchanged
+- [x] Benchmarks, published in POLICY.md: full Go rebuild, best of five — 4.8 s unsandboxed, 4.8 s inside the walls, 5.1 s with file watching. Re-measured after M9 made the supervisor perform the calls: 6.08, 6.21 and 6.24 s on a busier machine, so the enforcement itself is within the run-to-run variation. `git status` unchanged
 
 - [x] **A bypass found and closed** (D41): io_uring would have let a process do file and network work without any of it passing through the filter, which would have made the two features above beside the point. Verified against the running kernel by a test
 - [x] **I11:** `policy upgrade` (D42)
@@ -259,7 +268,7 @@ Done:
 
 Remaining:
 
-- [ ] **I6/I16:** decisions about paths and hosts inside the walls are not a hard boundary (D30, D37). Supervisor-side emulation would make them one
+- [x] **I6/I16:** decisions about paths and hosts inside the walls are now a hard boundary — the supervisor performs the call it allows (M9, D57-D62)
 
 ### M7 Intent vs reality ✅
 
@@ -378,28 +387,58 @@ Deliberately not changed: `~/go/bin` was added to the default policy's
 executable paths, because `go install` puts GlassJail there and an agent
 needs to run `glassjail tool-call` from inside the sandbox.
 
+### M9 Enforcement ✅
+
+The gap v1.0 shipped with: a refusal was exact, an approval was not. Closed
+by having the supervisor perform what it allows (D57-D62).
+
+- [x] `connect` — the supervisor borrows the process's own socket and connects it to the address it checked
+- [x] Opens — performed with `RESOLVE_NO_SYMLINKS` on the resolved path, descriptor handed over with ADDFD+SEND
+- [x] `unlink`, `rename`, `link`, `symlink`, `mkdir`, `truncate` — performed against a pinned directory descriptor
+- [x] Datagram sends — performed where the policy restricts the destination, refused where they cannot be
+- [x] `rmdir` added to the watched calls (it was missing on amd64, so a protected directory could be removed unseen)
+- [x] Four race tests, each failing without its fix: an open, a rename, a connection, a datagram, with a second thread rewriting the target in a loop
+- [x] A regression test for calls made from a thread rather than a process (D62), which is how curl resolves names
+- [x] Browser tests for the dashboard (D63), live and saved, in CI (I12, I13 closed)
+- [x] A failing test when the kernel's Landlock is newer than this code knows about (D64)
+- [x] `doctor`, README and POLICY.md rewritten around the new division: what the kernel enforces, what GlassJail enforces by performing it, and what is refused because it cannot be performed
+
+#### What it cost
+
+- A signal arriving during a slow connection no longer interrupts it; a
+  retry sees `EISCONN`, which is what a restarted `connect` reports.
+- A blocking connection holds one of the 64 decision slots until it ends.
+- `openat2` stays refused, now for a second reason: its resolution rules
+  live in memory too, so a faithful re-run is not possible either.
+- A datagram with ancillary data, or a `sendmmsg`, is refused where the
+  policy restricts its destination.
+
+Verified afterwards with real tools inside the walls: `go build`, `git`,
+`curl` (threaded resolver), `node`, and `npm` through the proxy.
+
+
 ## Open issues
 
 | # | Issue | Impact | Plan |
 |---|---|---|---|
 | I1 | Go module proxy unreachable from the current development network | Blocks third-party Go libraries | Resolved in practice: the Go side is standard library only (D14), and the dashboard's npm registry is reachable. Revisit only if a Go dependency becomes necessary |
 | I2 | ~~Policy file format~~ | | Resolved: JSON (D10) |
-| I3 | Landlock ABI 8 has no UDP or pathname-socket rules, and GlassJail does not yet use the newer rights on kernels that have them | UDP destinations and local-socket paths are decided by watching calls on every kernel, so an approval is not a hard boundary (I16) | Both routes of UDP are watched (D30, D43) and local sockets are recorded. `doctor` lists both under what it watches rather than what the kernel enforces (D56). Requesting ABI 9/10 rights where available is the fix |
+| I3 | Landlock ABI 8 has no UDP or pathname-socket rules, and this code knows no rights beyond ABI 8 | UDP destinations are GlassJail's decision rather than the kernel's; UNIX socket paths are governed by the filesystem walls | Both routes of UDP are watched (D30, D43) and now enforced by the supervisor (D61). `doctor` says which is which (D56). Newer rights are deliberately not guessed at, and a test fails if the kernel has them (D64) |
 | I4 | ~~Leftover processes~~ | | Resolved: D13 |
 | I5 | ~~License not chosen~~ | | Resolved: MIT |
-| I6 | The kernel's port rules are per port, for every host | Narrowed by D30: direct connections are now judged per host, but an approval is not a hard boundary, so a port in `connect` remains reachable on any host by a determined program | Strict policy opens no direct ports. Documented. Supervisor-side emulation would make it a boundary |
+| I6 | ~~The kernel's port rules are per port, for every host~~ | | Resolved: the supervisor makes the connection itself (D57, D60), so the per-destination rule holds and not only the port. The strict policy still opens no direct ports |
 | I7 | GlassJail can't run inside another GlassJail session: the kernel allows one seccomp listener per process tree (verified: `EBUSY`) | Running GlassJail's own test suite under GlassJail | The launcher now explains the error. Documented limitation |
 | I8 | ~~Programs that ignore the proxy settings fail silently~~ | | Resolved: D30 records every refused connection with its reason, live and in the report |
 | I9 | Upstream corporate proxies aren't supported: the egress proxy dials destinations directly | Networks that require a proxy | Add an `upstream` option if needed |
 | I10 | ~~Real agents never run under a strict policy~~ | | Resolved: Claude Code, npm, and git verified; profiles ship (D34) and `policy suggest` (D35) covers the rest. Gemini CLI could not be profiled without credentials, which is noted in AGENTS.md |
 | I11 | ~~Policy files written by an earlier version keep their old path lists~~ | | Resolved: `policy upgrade` (D42) |
-| I12 | A browser screenshot of a live dashboard cannot be taken with a plain headless run: the open event stream means the page never reports itself finished | Only affects capturing images for documentation | Screenshots come from a saved report carrying the live session's own data. Use a devtools-driven capture if live images are ever needed |
-| I13 | The dashboard has no automated browser test; its rendering is checked by hand with screenshots, and only its data and inlining are covered by Go tests | A rendering fault could reach a release | Add a headless browser check in CI if the dashboard keeps growing |
+| I12 | ~~A browser screenshot of a live dashboard cannot be taken with a plain headless run~~ | | Resolved: the browser tests (D63) drive a real browser against the live server, and screenshots still come from a saved report |
+| I13 | ~~The dashboard has no automated browser test~~ | | Resolved: Playwright drives headless Chromium against both the live dashboard and a saved report, in CI on every push (D63) |
 | I14 | The Gemini CLI requires credentials before it makes any request, so its destinations could not be recorded | No verified profile for it | Noted in AGENTS.md with the method to work it out using your own credentials |
 | I15 | Recording every connection attempt is noisy: one request can try every address a name resolves to (one `curl` produced 28 events) | Large recordings on busy sessions; reports list raw addresses when no proxy is used | Live output shows each destination once; reports group with counts. Allowed file changes are capped at 20,000 per session (D40) |
-| I17 | A program that insists on `io_uring` or `openat2` cannot work inside the walls: both are refused with ENOSYS while GlassJail watches (D52) | A tool with no fallback would fail; none of the tools checked (go, git, curl, node, npm) does | Verified by running them. Documented in README and POLICY. Emulating openat2 in the supervisor would remove the need |
+| I17 | A program that insists on `io_uring` or `openat2` cannot work inside the walls, and a datagram carrying a descriptor or a `sendmmsg` is refused where the policy restricts its destination | A tool with no fallback would fail; none of the tools checked (go, git, curl, node, npm) is one | Verified by running them. Documented in README and POLICY. These are the calls that cannot be performed faithfully by the supervisor, so refusing is the honest answer rather than an approval that cannot be enforced |
 | I18 | Identifying the process behind a proxy connection reads `/proc`, and a caller it cannot name is refused (D53) | On a system where `/proc` does not show the sandbox's own processes, the command would lose network access rather than silently lose the check | Verified working for curl, git, npm and node. An escape hatch would be a policy field, if a real system ever needs one |
-| I16 | Protection for paths inside the walls is not proof against a program built to defeat it: the path is read from the calling process's memory, which it could change immediately afterwards | A deliberate escape remains possible for paths inside a writable directory; paths outside the walls are refused by the kernel regardless | Stated plainly in POLICY.md. Supervisor-side emulation would close it, alongside I6 |
+| I16 | ~~Protection for paths inside the walls is not proof against a program built to defeat it~~ | | Resolved: the supervisor performs the operation on the path it checked (D57-D59), with four race tests that fail without it |
 
 ## Log
 
@@ -453,7 +492,8 @@ needs to run `glassjail tool-call` from inside the sandbox.
   Caught by writing a test for the filter GlassJail actually installs rather
   than small examples, then made impossible to repeat (D44) and harmless if
   it ever happens again (D45). Security review pass done; one fix (D46) and
-  one documented caveat came out of it. Only I6/I16 remain in M6.
+  one documented caveat came out of it. Only I6/I16 remain in M6, and M9
+  closes both.
 - **2026-12-05 (M7):** tool-call announcements and attribution (D47-D50). The
   comparison the plan promised now exists: what the agent said beside what it
   did, with the leftover counted. Announcements grant nothing, and a test
@@ -480,7 +520,23 @@ needs to run `glassjail tool-call` from inside the sandbox.
   now generated from real runs instead of edited by hand. v0.1.0 tagged and
   published: amd64 and arm64 static binaries with checksums, verified by
   downloading them back, checking the sums, and running the published binary.
-  All eight milestones closed. What stays open is in the issue table, and I6,
-  I16, I17 and I18 are the ones that would shape a v2: supervisor-side
-  emulation would turn the watched decisions into real boundaries and remove
-  the need to refuse openat2.
+  All eight milestones closed. What stays open is in the issue table; I6 and
+  I16 — a watched decision is not a boundary — are the ones worth a
+  milestone of their own, which became M9.
+- **2026-12-05 (M9):** the limitation the project had documented from the
+  start is gone. A decision about a path or an address used to be handed
+  back to the kernel, which read that path or address again out of memory
+  the process could rewrite in between; now the supervisor performs the
+  call itself and answers with the result (D57-D62). Four race tests
+  measure it: a second thread rewriting the target in a loop used to win 26
+  opens, 30 connections and 29 datagrams out of 400 each, and now wins
+  none. Finding it work with real tools took two bugs of its own: a
+  notification names a *thread*, and `pidfd_open` wants a process, so every
+  name lookup curl made was refused until descriptors were looked up
+  through the thread's process (D62); and `O_DIRECTORY` is a different
+  number on arm64 than on x86-64, which npm found. `rmdir` turned out to be
+  missing from the watched calls on amd64 altogether. The dashboard now has
+  browser tests (D63), which close the last two tracked issues about it,
+  and a kernel newer than this code knows about makes a test fail rather
+  than passing unnoticed (D64). Five tracked issues closed: I6, I12, I13,
+  I16, and the enforcement half of I3.

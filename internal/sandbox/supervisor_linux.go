@@ -195,12 +195,11 @@ func Run(opts Options) (int, error) {
 // decideConnect asks the policy about a paused connection and records what
 // happened.
 //
-// A refusal is exact: the call never runs. An approval lets the call
-// continue, and the kernel's own rules still apply to it, so an approval
-// cannot widen what the walls allow. The address is read from the calling
-// process's memory, which that process could change afterwards, so an
-// approval is a statement about what was asked for rather than a guarantee
-// about where the connection ends up; the walls remain the boundary.
+// A refusal is exact: the call never runs. An approval is carried out by
+// the supervisor, on the process's own socket, to the address that was
+// checked (see connectFor) — so it is a decision about where the
+// connection ends up, not merely about what was asked for. Where that
+// cannot be done, the call is left to the kernel and its walls.
 func decideConnect(l *seccomp.Listener, n *seccomp.Notification,
 	decide func(ConnectAttempt) ConnectVerdict) seccomp.Verdict {
 
@@ -215,20 +214,42 @@ func decideConnect(l *seccomp.Listener, n *seccomp.Notification,
 	}
 
 	v := decide(attempt)
-	if v.Allow {
+	if !v.Allow {
+		errno := v.Errno
+		if errno == 0 {
+			errno = syscall.EACCES
+		}
+		return seccomp.Verdict{Allow: false, Errno: errno}
+	}
+	if !v.Pin {
+		// The policy restricts nothing here, so there is no decision to
+		// enforce: the kernel runs the call as it would without GlassJail.
 		return seccomp.Verdict{Allow: true}
 	}
-	errno := v.Errno
-	if errno == 0 {
-		errno = syscall.EACCES
+	done, err := connectFor(l, n, attempt)
+	if err != nil {
+		// The socket or the process is gone, or the kernel is too old for
+		// pidfd_getfd. Refusing is the safe answer: the walls would still
+		// hold, but an approval that cannot be pinned is not one this
+		// decides to make.
+		if errors.Is(err, seccomp.ErrGone) {
+			return seccomp.Verdict{Allow: false, Errno: syscall.EINTR}
+		}
+		return seccomp.Verdict{Allow: false, Errno: syscall.EACCES}
 	}
-	return seccomp.Verdict{Allow: false, Errno: errno}
+	return done
 }
 
 // decideSend asks the policy about the destinations a paused datagram
 // carries. A call with none is a plain write to a connected socket, which
 // the connect itself was already judged on. One refused destination
 // refuses the whole call, since the call sends them together.
+//
+// Where the policy chose the destination, the supervisor sends the datagram
+// itself (see sendFor), for the reason given on ConnectVerdict.Pin: a
+// destination the kernel reads a second time is not the one that was
+// judged, and a datagram is how a program would otherwise smuggle data out
+// inside a name lookup.
 func decideSend(l *seccomp.Listener, n *seccomp.Notification,
 	decide func(ConnectAttempt) ConnectVerdict) seccomp.Verdict {
 
@@ -241,30 +262,45 @@ func decideSend(l *seccomp.Listener, n *seccomp.Notification,
 		return seccomp.Verdict{Allow: false, Errno: syscall.EACCES}
 	}
 
-	refused := seccomp.Verdict{Allow: true}
+	pin := false
+	var judged []ConnectAttempt
 	for _, a := range attempts {
 		if !a.Known {
 			continue // a kernel interface, with no destination to judge
 		}
 		a.Datagram = true
-		if v := decide(a); !v.Allow && refused.Allow {
+		v := decide(a)
+		if !v.Allow {
 			errno := v.Errno
 			if errno == 0 {
 				errno = syscall.EACCES
 			}
-			refused = seccomp.Verdict{Allow: false, Errno: errno}
+			return seccomp.Verdict{Allow: false, Errno: errno}
 		}
+		pin = pin || v.Pin
+		judged = append(judged, a)
 	}
-	return refused
+	if !pin {
+		return seccomp.Verdict{Allow: true}
+	}
+	done, err := sendFor(l, n, judged)
+	if err != nil {
+		if errors.Is(err, seccomp.ErrGone) {
+			return seccomp.Verdict{Allow: false, Errno: syscall.EINTR}
+		}
+		return seccomp.Verdict{Allow: false, Errno: syscall.EACCES}
+	}
+	return done
 }
 
 // decideFile asks the policy about a paused file operation.
 //
-// The same caveat as decideConnect applies: a refusal is exact, while an
-// approval lets the call run with arguments the calling process could still
-// change. The walls remain the boundary; this adds protection for paths
-// inside them, which the kernel's allowlist cannot express, and a record of
-// what was refused.
+// A refusal is exact: the call never runs. An approval of an open is
+// carried out by the supervisor, which hands back a descriptor for the path
+// it checked (see openFor), so the file that ends up open is the file that
+// was judged. Operations that only name a path and return nothing are
+// still left to the kernel, and for those an approval remains a statement
+// about what was asked for.
 func decideFile(l *seccomp.Listener, n *seccomp.Notification, call fileSyscall,
 	decide func(FileOp) FileVerdict) seccomp.Verdict {
 
@@ -280,14 +316,24 @@ func decideFile(l *seccomp.Listener, n *seccomp.Notification, call fileSyscall,
 	}
 
 	v := decide(op)
-	if v.Allow {
-		return seccomp.Verdict{Allow: true}
+	if !v.Allow {
+		errno := v.Errno
+		if errno == 0 {
+			errno = syscall.EACCES
+		}
+		return seccomp.Verdict{Allow: false, Errno: errno}
 	}
-	errno := v.Errno
-	if errno == 0 {
-		errno = syscall.EACCES
+	done, err := performFileOp(l, n, op, call)
+	if err != nil {
+		// The process is gone, or the open could not be performed at all.
+		// Refusing is the safe answer: an approval that cannot be pinned
+		// to the path it was given for is not one worth making.
+		if errors.Is(err, seccomp.ErrGone) {
+			return seccomp.Verdict{Allow: false, Errno: syscall.EINTR}
+		}
+		return seccomp.Verdict{Allow: false, Errno: syscall.EACCES}
 	}
-	return seccomp.Verdict{Allow: false, Errno: errno}
+	return done
 }
 
 // exitStatus converts a Wait error into a shell-style exit status.
