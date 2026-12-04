@@ -36,6 +36,10 @@ Answers approval prompts for a running session, in a second terminal. With
 no argument it connects to the newest running session that uses the egress
 proxy. `-v` also shows programs and connections as they happen.
 
+It stops when its input ends, so Ctrl-D leaves the session running. Feeding
+it answers from a script therefore means keeping its input open:
+`(sleep 2; echo o; sleep 60) | glassjail watch`.
+
 ## ui
 
 ```
