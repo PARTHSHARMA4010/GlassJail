@@ -7,12 +7,20 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
+	"time"
 
+	"github.com/PARTHSHARMA4010/GlassJail/internal/approve"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/egress"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/policy"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
 )
+
+// minProxyABI is the Landlock ABI that can restrict TCP connections.
+const minProxyABI = 4
 
 func runCmd(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
@@ -21,7 +29,8 @@ func runCmd(args []string) int {
 	noWalls := fs.Bool("no-walls", false, "observe only: report activity without confining the command")
 	noRecord := fs.Bool("no-record", false, "do not record the session")
 	out := fs.String("o", "", "also write events as JSON Lines to `file`")
-	quiet := fs.Bool("q", false, "do not print GlassJail's own messages and events")
+	verbose := fs.Bool("v", false, "print every program the command runs and every connection it makes")
+	quiet := fs.Bool("q", false, "do not print GlassJail's own messages")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), "Usage: glassjail run [flags] -- command [args...]\n\n")
 		fs.PrintDefaults()
@@ -50,9 +59,11 @@ func runCmd(args []string) int {
 	}
 	features := kernel.Probe()
 	cwd, _ := os.Getwd()
-	sess := record.Session{Version: version, Argv: argv, Dir: cwd, Kernel: features.Release}
+	now := time.Now().UTC()
+	sess := record.Session{ID: record.NewID(now), Started: now, Version: version, Argv: argv, Dir: cwd, Kernel: features.Release}
 
 	opts := sandbox.Options{Argv: argv}
+	var setup *setup
 	if *noWalls {
 		if *policyFile != "" {
 			errorf("-policy and -no-walls cannot be combined")
@@ -65,32 +76,31 @@ func runCmd(args []string) int {
 			errorf("%v", err)
 			return sandbox.ExitInternal
 		}
-		s, err := loadSetup(*policyFile, proj, trust, g)
-		if err != nil {
+		if setup, err = loadSetup(*policyFile, proj, trust, g); err != nil {
 			errorf("%v", err)
 			explainPolicyError(err)
 			return sandbox.ExitInternal
 		}
-		for _, w := range s.warnings {
+		for _, w := range setup.warnings {
 			errorf("warning: %s", w) // shown even with -q
 		}
-		opts.Walls, opts.Env = s.walls, s.env
-		sess.Walls, sess.Policy, sess.PolicyDigest = true, s.source.String(), policy.Digest(s.source.Data)
+		opts.Walls, opts.Env = setup.walls, setup.env
+		sess.Walls, sess.Policy, sess.PolicyDigest = true, setup.source.String(), policy.Digest(setup.source.Data)
 		sess.LandlockABI = features.LandlockABI
-		network := "unrestricted"
-		if s.walls.RestrictNetwork {
-			network = fmt.Sprintf("TCP connect %v, bind %v", s.walls.Connect, s.walls.Bind)
-		}
-		say("walls on: %s policy · Landlock ABI %d · network %s", s.source, features.LandlockABI, network)
 	}
 
-	var rec *record.Recorder
-	if !*noRecord {
-		if rec, err = sessions.Start(sess); err != nil {
-			errorf("warning: this session will not be recorded: %v", err)
-		}
+	var netPolicy *policy.Proxy
+	if setup != nil && setup.resolved.Network != nil {
+		netPolicy = setup.resolved.Network.Proxy
+	}
+	if netPolicy != nil && features.LandlockABI < minProxyABI {
+		errorf("this policy routes network traffic through the egress proxy, which needs Landlock ABI %d; this kernel has ABI %d (see 'glassjail doctor')",
+			minProxyABI, features.LandlockABI)
+		return sandbox.ExitInternal
 	}
 
+	// Open the -o file before anything is recorded, so a failure here
+	// leaves no unfinished session behind.
 	var enc *json.Encoder
 	if *out != "" {
 		// Events can include command lines with secrets: keep the file private.
@@ -104,32 +114,135 @@ func runCmd(args []string) int {
 		enc.SetEscapeHTML(false) // keep shell syntax such as '>' readable
 	}
 
-	opts.OnEvent = func(e sandbox.Event) {
+	sess.Network = netPolicy != nil
+	var rec *record.Recorder
+	if !*noRecord {
+		if rec, err = sessions.Start(sess); err != nil {
+			errorf("warning: this session will not be recorded: %v", err)
+			rec = nil
+		}
+	}
+
+	var ns *netSession
+	var emitMu sync.Mutex // serializes the -o file and terminal output
+	emit := func(ev any) {
 		if rec != nil {
-			if err := rec.Record(e); err != nil {
+			if err := rec.Record(ev); err != nil {
 				errorf("record event: %v", err)
 			}
 		}
+		ns.publish(ev)
+		emitMu.Lock()
+		defer emitMu.Unlock()
 		if enc != nil {
-			if err := enc.Encode(e); err != nil {
+			if err := enc.Encode(ev); err != nil {
 				errorf("write event: %v", err)
 			}
 		}
-		if !e.Missing {
-			say("%s", e)
+		switch e := ev.(type) {
+		case sandbox.Event:
+			if *verbose && !e.Missing {
+				say("%s", e)
+			}
+		case egress.Event:
+			// Blocked connections are always worth showing; the rest on request.
+			if *verbose || (e.Kind == egress.KindNet && e.Decision == egress.DecisionDeny) {
+				say("%s", e)
+			}
 		}
 	}
+
+	finish := func(code int) int {
+		if rec == nil {
+			return code
+		}
+		final, err := rec.Finish(code)
+		if err != nil {
+			errorf("finish recording: %v", err)
+			return code
+		}
+		say("session %s recorded (%d events): glassjail report %s", final.ID, final.Events, final.ID)
+		return code
+	}
+
+	if netPolicy != nil {
+		var store *record.Store
+		if rec != nil {
+			store = sessions
+		}
+		ns, err = startNet(netParams{
+			proxy: netPolicy, session: sess, store: store, emit: emit,
+			persist: policySaver(setup.source, trust),
+		})
+		if err != nil {
+			errorf("%v", err)
+			return finish(sandbox.ExitInternal)
+		}
+		defer ns.stop()
+		opts.Walls.Connect = append(opts.Walls.Connect, uint16(ns.port))
+		opts.Env = withEnv(opts.Env, ns.env)
+		ns.serve()
+	}
+
+	if setup != nil {
+		network := "unrestricted"
+		switch {
+		case ns != nil:
+			network = "through the egress proxy"
+		case setup.walls.RestrictNetwork:
+			network = fmt.Sprintf("TCP connect %v, bind %v", setup.walls.Connect, setup.walls.Bind)
+		}
+		say("walls on: %s policy · Landlock ABI %d · network %s", setup.source, features.LandlockABI, network)
+	}
+	if ns != nil && ns.approver {
+		say("unknown destinations wait for your approval: run 'glassjail watch' in another terminal")
+	}
+
+	opts.OnEvent = func(e sandbox.Event) { emit(e) }
 	code, err := sandbox.Run(opts)
 	if err != nil {
 		errorf("%v", err)
 	}
-	if rec != nil {
-		final, err := rec.Finish(code)
-		if err != nil {
-			errorf("finish recording: %v", err)
-		} else {
-			say("session %s recorded (%d events): glassjail report %s", final.ID, final.Events, final.ID)
+	if ns != nil {
+		ns.stop()
+	}
+	return finish(code)
+}
+
+// policySaver returns the function that saves "always" decisions to the
+// policy file the session was started with. It refuses if the file changed
+// since the session began, so edits made by the confined command are never
+// approved on the user's behalf.
+func policySaver(src policy.Source, trust *policy.TrustStore) func(approve.Key, bool) error {
+	var mu sync.Mutex
+	digest := policy.Digest(src.Data)
+	return func(k approve.Key, allow bool) error {
+		if src.Path == "" {
+			return errors.New("the built-in policy has no file; create one with 'glassjail policy init -strict'")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		next, err := trust.AmendProxy(src.Path, digest, k.String(), allow)
+		if err == nil {
+			digest = next
+		}
+		return err
+	}
+}
+
+// withEnv returns env with the entries of add appended, dropping earlier
+// entries for the same variable names.
+func withEnv(env, add []string) []string {
+	names := map[string]bool{}
+	for _, kv := range add {
+		name, _, _ := strings.Cut(kv, "=")
+		names[name] = true
+	}
+	out := make([]string, 0, len(env)+len(add))
+	for _, kv := range env {
+		if name, _, _ := strings.Cut(kv, "="); !names[name] {
+			out = append(out, kv)
 		}
 	}
-	return code
+	return append(out, add...)
 }

@@ -8,13 +8,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/policy"
 )
 
 const policyUsage = `Usage:
-  glassjail policy init  [-project dir]    write the built-in policy to <dir>/` + policy.FileName + ` and trust it
+  glassjail policy init  [-strict] [-project dir]
+                                           write a policy to <dir>/` + policy.FileName + ` and trust it. -strict sends all
+                                           network traffic through the egress proxy and asks about unknown destinations
   glassjail policy trust [file]            approve a policy file's current content (default: ./` + policy.FileName + `)
   glassjail policy forget [file]           withdraw approval, e.g. after deleting a policy on purpose
   glassjail policy show  [-policy file] [-project dir]
@@ -47,6 +50,7 @@ func policyCmd(args []string) int {
 func policyInit(args []string) int {
 	fs := flag.NewFlagSet("policy init", flag.ContinueOnError)
 	project := fs.String("project", ".", "project `directory`")
+	strict := fs.Bool("strict", false, "route all network traffic through the egress proxy; ask about unknown destinations")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -56,7 +60,11 @@ func policyInit(args []string) int {
 		errorf("%v", err)
 		return 1
 	}
-	_, err = f.Write(policy.DefaultJSON())
+	content := policy.DefaultJSON()
+	if *strict {
+		content = policy.StrictJSON()
+	}
+	_, err = f.Write(content)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -184,15 +192,40 @@ func policyShow(w io.Writer, args []string) int {
 	fmt.Fprintf(w, "  %-22s standard devices (/dev/null, /dev/tty, /dev/pts, ...)\n", "device access")
 	fmt.Fprintln(w, "  Everything else is denied.")
 
-	if s.walls.RestrictNetwork {
-		fmt.Fprintf(w, "\nNetwork   TCP connect only to ports %v; bind only to ports %v\n", s.walls.Connect, s.walls.Bind)
-	} else {
-		fmt.Fprintln(w, "\nNetwork   unrestricted (add a \"network\" section to allow-list TCP ports)")
+	n := s.resolved.Network
+	switch {
+	case n == nil:
+		fmt.Fprintln(w, "\nNetwork   unrestricted (add a \"network\" section to restrict it; see 'glassjail policy init -strict')")
+	case n.Proxy == nil:
+		fmt.Fprintf(w, "\nNetwork   TCP connect only to ports %v; bind only to ports %v\n", n.Connect, n.Bind)
+	default:
+		def := n.Proxy.Default
+		if def == "" {
+			def = "ask"
+		}
+		fmt.Fprintf(w, "\nNetwork   all web traffic goes through GlassJail's egress proxy; direct TCP: connect %v, bind %v\n", n.Connect, n.Bind)
+		fmt.Fprintf(w, "  allow    %s\n", listOrNone(n.Proxy.Allow))
+		fmt.Fprintf(w, "  deny     %s\n", listOrNone(n.Proxy.Deny))
+		fmt.Fprintf(w, "  others   %s", def)
+		if def == "ask" {
+			fmt.Fprint(w, " (answer prompts with 'glassjail watch')")
+		}
+		fmt.Fprintln(w)
+		if n.Proxy.AllowPrivate {
+			fmt.Fprintln(w, "  destinations on local or private networks are permitted (allow_private)")
+		}
 	}
 	fmt.Fprintf(w, "Env       %d variable patterns pass through; all others are removed; GLASSJAIL=1 is set\n", len(s.resolved.EnvPass))
 	fmt.Fprintln(w, "\nKernel support on this machine")
 	printProtections(w, kernel.Probe(), "  ")
 	return 0
+}
+
+func listOrNone(items []string) string {
+	if len(items) == 0 {
+		return "(none)"
+	}
+	return strings.Join(items, ", ")
 }
 
 func readForShow(explicit, project string, store *policy.TrustStore) (*policy.Policy, policy.Source, string, error) {

@@ -15,7 +15,8 @@ const usage = `glassjail: see and control everything your AI coding agent does
 
 Usage:
   glassjail run [flags] -- command [args...]
-                       run a command inside the walls and report every program it executes
+                       run a command inside the walls
+  glassjail watch      answer approval prompts for a running session
   glassjail sessions   list recorded sessions
   glassjail report [session]
                        summarize what a session did (default: the last one)
@@ -37,6 +38,8 @@ func main() {
 	switch os.Args[1] {
 	case "run":
 		os.Exit(runCmd(os.Args[2:]))
+	case "watch":
+		os.Exit(watchCmd(os.Stdin, os.Stdout, os.Args[2:]))
 	case "sessions":
 		os.Exit(sessionsCmd(os.Stdout, os.Args[2:]))
 	case "report":
