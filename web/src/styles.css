@@ -564,6 +564,17 @@ body {
   white-space: nowrap;
 }
 
+.dest-tag {
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
 .dest-traffic {
   flex: none;
   font-family: var(--mono);

@@ -172,6 +172,7 @@ export function App() {
       <div className="panels">
         <Network
           destinations={summary.destinations}
+          sockets={summary.local_sockets ?? []}
           session={summary.session}
           waiting={visiblePending.length}
         />

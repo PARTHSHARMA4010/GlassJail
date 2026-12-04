@@ -1,13 +1,14 @@
-import type { Destination, Session } from "../types";
+import type { Destination, LocalSocket, Session } from "../types";
 import { bytes, destination } from "../format";
 
 interface Props {
   destinations: Destination[];
+  sockets: LocalSocket[];
   session: Session;
   waiting: number;
 }
 
-export function Network({ destinations, session, waiting }: Props) {
+export function Network({ destinations, sockets, session, waiting }: Props) {
   const blocked = destinations.filter((d) => d.denied > 0).length;
 
   let emptyMessage: string;
@@ -46,6 +47,11 @@ export function Network({ destinations, session, waiting }: Props) {
                   <span className="dest-host mono" title={destination(d.host, d.port)}>
                     {destination(d.host, d.port)}
                   </span>
+                  {d.direct && (
+                    <span className="dest-tag" title="the process opened this itself, not through the proxy">
+                      direct
+                    </span>
+                  )}
                   {d.sent + d.received > 0 && (
                     <span className="dest-traffic" title="sent / received">
                       ↑{bytes(d.sent)} ↓{bytes(d.received)}
@@ -70,6 +76,29 @@ export function Network({ destinations, session, waiting }: Props) {
             );
           })}
         </ul>
+      )}
+
+      {sockets.length > 0 && (
+        <>
+          <h3 className="subhead">Sockets on this machine</h3>
+          <ul className="dest-list">
+            {sockets.map((s) => {
+              const isBlocked = s.denied > 0;
+              return (
+                <li key={s.path} className={isBlocked ? "dest dest-blocked" : "dest"}>
+                  <div className="dest-row">
+                    <span className={`dest-badge ${isBlocked ? "badge-deny" : "badge-allow"}`}>
+                      {isBlocked ? `blocked ${s.denied}` : `allowed ${s.allowed}`}
+                    </span>
+                    <span className="dest-host mono" title={s.path}>
+                      {s.abstract ? `@${s.path}` : s.path}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
     </section>
   );

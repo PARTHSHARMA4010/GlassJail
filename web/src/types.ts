@@ -39,6 +39,16 @@ export interface Destination {
   received: number;
   reasons?: string[];
   programs?: string[];
+  /** The process opened this connection itself, not through the proxy. */
+  direct?: boolean;
+}
+
+export interface LocalSocket {
+  path: string;
+  abstract?: boolean;
+  allowed: number;
+  denied: number;
+  reasons?: string[];
 }
 
 export interface ExecEvent {
@@ -52,6 +62,20 @@ export interface ExecEvent {
   argv_truncated?: boolean;
   cwd?: string;
   missing?: boolean;
+  error?: string;
+}
+
+/** A connection a process opened itself, rather than through the proxy. */
+export interface ConnectEvent {
+  time: string;
+  kind: "connect";
+  pid: number;
+  host?: string;
+  port?: number;
+  unix_path?: string;
+  abstract?: boolean;
+  decision: "allow" | "deny";
+  reason?: string;
   error?: string;
 }
 
@@ -72,7 +96,7 @@ export interface NetEvent {
   error?: string;
 }
 
-export type AnyEvent = ExecEvent | NetEvent;
+export type AnyEvent = ExecEvent | NetEvent | ConnectEvent;
 
 export interface Summary {
   session: Session;
@@ -82,6 +106,7 @@ export interface Summary {
   tree: ProcessNode[];
   timeline: ExecEvent[];
   destinations: Destination[];
+  local_sockets: LocalSocket[];
 }
 
 export interface ApprovalProcess {
