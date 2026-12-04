@@ -159,6 +159,7 @@ func summarizeNetwork(events []egress.Event) []Destination {
 func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 	var events []sandbox.Event
 	var netEvents []egress.Event
+	recorded := 0
 	err := store.Events(sess.ID, func(line []byte) error {
 		var head struct {
 			Kind string `json:"kind"`
@@ -166,6 +167,7 @@ func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 		if json.Unmarshal(line, &head) != nil {
 			return nil
 		}
+		recorded++
 		switch head.Kind {
 		case sandbox.KindExec:
 			var e sandbox.Event
@@ -183,5 +185,9 @@ func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 	if err != nil {
 		return nil, fmt.Errorf("report: %w", err)
 	}
-	return Build(*sess, events, netEvents), nil
+	// The stored count is written when a session ends, so a running
+	// session's metadata still says zero. Report what is actually there.
+	final := *sess
+	final.Events = recorded
+	return Build(final, events, netEvents), nil
 }
