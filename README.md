@@ -4,11 +4,11 @@
 
 GlassJail runs AI coding agents inside a kernel-enforced sandbox on Linux. Your secrets stay out of reach, new network destinations pause for your approval, and every command, connection, and byte count is recorded in a timeline you can inspect afterwards.
 
-> 🚧 Early development. Design: [docs/PLAN.md](docs/PLAN.md) · Policy reference: [docs/POLICY.md](docs/POLICY.md) · Running agents: [docs/AGENTS.md](docs/AGENTS.md) · Status: [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)
+**[Walkthrough](docs/WALKTHROUGH.md)** · [Policy reference](docs/POLICY.md) · [Commands](docs/CLI.md) · [Running agents](docs/AGENTS.md) · [Design](docs/PLAN.md) · [Status and decisions](docs/IMPLEMENTATION.md)
 
 ![A GlassJail session report: blocked and allowed destinations, programs, process tree, and timeline](docs/images/report.png)
 
-## What works today
+## What it does
 
 **Run a command inside kernel-enforced walls.** It can work in its project, but your secrets are out of reach:
 
@@ -16,6 +16,7 @@ GlassJail runs AI coding agents inside a kernel-enforced sandbox on Linux. Your 
 $ glassjail run -- cat ~/.ssh/id_ed25519
 glassjail: walls on: built-in default policy · Landlock ABI 8 · network unrestricted
 cat: /home/dev/.ssh/id_ed25519: Permission denied
+glassjail: session 20261204-214250-4708 recorded (1 events): glassjail report 20261204-214250-4708
 
 $ GITHUB_TOKEN=ghp_... glassjail run -q -- env | grep -c TOKEN
 0
@@ -25,8 +26,10 @@ $ GITHUB_TOKEN=ghp_... glassjail run -q -- env | grep -c TOKEN
 
 ```console
 $ glassjail run -- sh -c 'echo bad > .git/hooks/pre-commit'
-glassjail: file [62393] deny write /tmp/project/.git/hooks/pre-commit: the policy protects /tmp/project/.git/hooks
+glassjail: walls on: built-in default policy · Landlock ABI 8 · network unrestricted
+glassjail: file [62393] deny  write /tmp/project/.git/hooks/pre-commit: the policy protects /tmp/project/.git/hooks
 sh: 1: cannot create .git/hooks/pre-commit: Permission denied
+glassjail: session 20261204-214250-20fd recorded (2 events): glassjail report 20261204-214250-20fd
 ```
 
 A git hook fires on your next commit; `.envrc` runs when you enter the directory. The kernel's walls cannot express "this directory, except that file", so GlassJail watches the calls that change a file — and only those that mean to write, which costs a few per cent on a full rebuild and nothing when nothing is protected.
@@ -50,7 +53,7 @@ $ glassjail watch                              # terminal 2: you
   → allowed always (saved to the policy)
 ```
 
-A program that tries to skip the proxy is stopped by the kernel — and told so, rather than failing with an unexplained error:
+A program that ignores the proxy settings cannot open a TCP connection of its own: the kernel allows the proxy's port and no other. What it tries is recorded and refused with a reason, rather than failing with an unexplained error:
 
 ```console
 glassjail: connect [34540] direct deny  127.0.0.53:53: the policy sends network traffic through GlassJail's proxy
@@ -80,7 +83,7 @@ tried to reach, not a list of what it ought to reach.
 
 `glassjail policy suggest -apply` adds them and approves the updated policy.
 
-**Or answer in the browser.** `glassjail ui` opens a dashboard for the session: what ran, where it connected, and any prompt waiting for you.
+**Or answer in the browser.** `glassjail ui` serves a dashboard for the session — what ran, where it connected, and any prompt waiting for you — and prints the link (`-open` opens it for you).
 
 ![The dashboard with an approval prompt: the program asking, the destination, and six ways to answer](docs/images/approval.png)
 
@@ -89,6 +92,7 @@ $ glassjail ui
 Dashboard for session 20261204-191422-3c0f
   http://127.0.0.1:52431/?t=…
   Live: approval prompts can be answered here.
+  The link contains a one-time key for this run. Press Ctrl-C to stop.
 ```
 
 The dashboard is reachable only from your own machine, and only with the link it prints.
@@ -113,8 +117,12 @@ An announcement is a claim, never a permission: a call that says it is reading a
 ```console
 $ glassjail sessions                 # list past runs
 $ glassjail report                   # summarize the last one
+$ glassjail report -json             # the same thing as JSON
 $ glassjail report -html report.html # one shareable file, no server needed
 ```
+
+Any command that takes a session accepts its ID, a unique prefix, or `last`.
+[docs/CLI.md](docs/CLI.md) lists every command and flag.
 
 The recordings are kept private in `~/.local/state/glassjail`, and a policy can never let the sandboxed command rewrite them.
 
@@ -122,11 +130,13 @@ The recordings are kept private in `~/.local/state/glassjail`, and a policy can 
 
 ```console
 $ glassjail run -v -- sh -c 'echo hi | wc -c; git --version'
+glassjail: walls on: built-in default policy · Landlock ABI 8 · network unrestricted
 glassjail: exec [25251] /usr/bin/sh -c "echo hi | wc -c; git --version"
 glassjail: exec [25260] /usr/bin/wc -c
 3
 glassjail: exec [25261] /usr/bin/git --version
 git version 2.53.0
+glassjail: session 20261204-214250-cd95 recorded (3 events): glassjail report 20261204-214250-cd95
 ```
 
 Blocked connections are always printed; everything else waits for `-v`. `-o events.jsonl` also writes every event as JSON Lines, and `-q` hides GlassJail's own messages.
@@ -137,12 +147,42 @@ Blocked connections are always printed; everything else waits for `-v`. `-o even
 $ glassjail doctor
 ```
 
-## Build
+## Install
+
+Download a static binary from [the releases page](https://github.com/PARTHSHARMA4010/GlassJail/releases), or build from source:
 
 ```bash
-go build -o bin/glassjail ./cmd/glassjail
+go install github.com/PARTHSHARMA4010/GlassJail/cmd/glassjail@latest
 ```
 
-The dashboard is built into the repository, so building GlassJail needs only Go. To change the dashboard itself, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+Then check your kernel supports what GlassJail needs:
 
-Requires Linux with Landlock and seccomp user-notify. On macOS, development happens in a small Linux VM; see the development guide.
+```bash
+glassjail doctor
+```
+
+Requires Linux with Landlock (kernel 5.13 or newer) and seccomp user-notification. `glassjail doctor` lists which protections your kernel enforces and which GlassJail decides by watching system calls — it is the answer to "will this work on my machine". Development runs on Linux 7.0 with Landlock ABI 8; CI runs on GitHub's `ubuntu-24.04` images, amd64 and arm64.
+
+The dashboard is built into the repository, so building needs only Go. On macOS, development happens in a small Linux VM — see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## How it is built
+
+One static binary, and `go.mod` lists **no dependencies**: the kernel interfaces (Landlock, seccomp user-notification), the BPF filter, the egress proxy, and the sockets are all standard library and hand-written syscall wrappers. The dashboard is React, built into the binary, so installing needs only Go.
+
+About 10,000 lines of Go and 6,700 of tests, which exercise the real kernel interfaces rather than mocks, on both amd64 and arm64 in CI. [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) records every design decision and why it was made, including the ones that turned out to be wrong.
+
+## What it does not do
+
+Worth knowing before you rely on it:
+
+- **The walls are the boundary.** Landlock enforces where a command may read, write, and run programs, and which ports it may use. That holds even if GlassJail has a bug.
+- **Decisions made by watching system calls are not the same thing.** Protected paths inside the project, per-destination network rules, and approvals all work by intercepting calls. A *refusal* is exact — the call never runs. An *approval* is a statement about what was asked for, not a guarantee of what happens next, because the arguments live in the calling program's memory. It protects against a program doing the wrong thing, not one built to defeat the check.
+- **It cannot read inside an allowed connection.** The proxy tunnels HTTPS without decrypting it, so it records which host was reached and how many bytes moved, never the content. Exfiltration to a destination you allowed is not prevented.
+- **The channels that would get round the watching are refused, not watched.** `io_uring` and `openat2` fail with `ENOSYS` while GlassJail is watching, which is what their callers check for before falling back to calls it can judge. A program that insists on either does not work inside the walls.
+- **It does not run inside another GlassJail session**, and v1 is Linux only.
+
+[docs/POLICY.md](docs/POLICY.md) has the full list.
+
+## License
+
+[MIT](LICENSE).

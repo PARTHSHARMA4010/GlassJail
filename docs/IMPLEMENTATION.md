@@ -3,7 +3,7 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-05 · **Current milestone:** M7 (Intent vs reality), done; M8 (v1.0) next
+**Last updated:** 2026-12-05 · **Current milestone:** M8 (v1.0), in progress
 
 ## Status at a glance
 
@@ -17,7 +17,7 @@ issues. [PLAN.md](PLAN.md) holds the high-level design.
 | M5 Control room | ✅ Done (2026-12-05) | Web dashboard, live approvals in the browser, shareable HTML report |
 | M6 Hardening | ✅ Done (2026-12-05) | Connection and file interception, profiles, `policy suggest`, io_uring closed, fuzzing, benchmarks, security review |
 | M7 Intent vs reality | ✅ Done (2026-12-05) | Tool-call announcements, attribution, unannounced-activity reporting |
-| M8 v1.0 | ⏭️ Next | Docs, demo, signed releases, license |
+| M8 v1.0 | 🔄 In progress | Licence, version stamping, release workflow, walkthrough, audit and its eleven fixes; tag remains |
 
 ## Verified environment
 
@@ -69,7 +69,7 @@ turns any skip into a failure).
 | D33 | Connections through the proxy and connections opened directly are counted separately in reports, even to the same destination | They say different things about what the command did, and merging them made the record ambiguous |
 | D34 | Tool profiles (`policy init -profile`) contain only what the tool was observed to ask for, each with a note saying what was run to check it. Nothing is included on the strength of documentation | A profile that is wrong is worse than no profile: it either breaks the tool or grants more than needed |
 | D35 | `policy suggest` reads a session's refusals and offers them as rules, with `-apply` to add them | The general answer to "what does this tool need?" for anything without a profile, and it is evidence rather than guesswork |
-| D36 | The kernel filter can test a system call's arguments, not just its number. File opens are intercepted only when their flags mean a change | Without it, every file a build reads would round-trip to the supervisor. With it, watching file changes costs about 7% on a full rebuild instead of being unusable |
+| D36 | The kernel filter can test a system call's arguments, not just its number. File opens are intercepted only when their flags mean a change | Without it, every file a build reads would round-trip to the supervisor. With it, watching file changes costs about 5% on a full rebuild instead of being unusable |
 | D37 | `filesystem.protect` names paths that may not change even inside a writable directory, enforced by intercepting the calls that change a file: open-for-write, create, delete, rename, link, truncate, and mkdir, on both the legacy and the directory-descriptor forms | Landlock rules only grant access, so the walls cannot express "this directory, except that file" — and files such as git hooks or `.envrc` run on the user's machine later, outside the sandbox |
 | D38 | Paths are resolved through symbolic links before being matched against the protected list | Otherwise a link planted next to a protected file would be a way around it |
 | D39 | The syscall-number table is checked against the running kernel by a test that calls each one and requires something other than ENOSYS | The numbers differ per architecture and are easy to get wrong; CI then verifies both |
@@ -83,6 +83,12 @@ turns any skip into a failure).
 | D47 | An agent announces its tool calls over a datagram socket of their own, whose address the session puts in `GLASSJAIL_TOOL_SOCKET` and whose directory the walls grant | The approval channel deliberately refuses callers inside the sandbox, so announcements need a separate channel with a separate purpose: it accepts claims rather than granting anything. Datagrams arrive whole, never block the agent, and cannot be rewritten afterwards |
 | D48 | Announcements grant nothing. Every action is decided exactly as it would be in silence; a call's label only marks the record | A confined command can say anything. The feature's worth comes from comparing claims against the record, which requires the record to be independent of the claims |
 | D49 | Events carry the tool call that was open when they happened; the rest are counted as unannounced | The number worth looking at is how much happened the agent never mentioned, which only exists if attribution is per-event |
+| D51 | Policy paths are resolved through symbolic links once, at setup, before anything compares them | The kernel resolves the path an operation names before GlassJail sees it. Comparing it against an unresolved policy path refused every change in a project reached through a link (a home directory on another disk, a dotfiles layout), and let a `protect` entry quietly not apply |
+| D52 | `openat2` is refused with ENOSYS while files are watched, as io_uring already was | It is the one call whose open flags live in memory rather than a register, and the kernel reads that memory again when the call continues: a decision made from flags that said "read only" was not sound. Its callers fall back to `openat`, whose flags the kernel tests itself |
+| D53 | The egress proxy refuses a caller it cannot identify, instead of serving it | The proxy has no password because npm and others do not send one; identification is what replaces it. A check that treats "cannot tell" as yes is not a check — any other process on the machine could use the sandbox's egress and raise prompts |
+| D54 | A prompt is withdrawn when every program waiting for it has given up | It otherwise stayed on screen until it timed out, and the next request for the same destination joined it and inherited the remains of its timer — so a fresh connection could be refused "no answer in time" seconds after the question appeared |
+| D55 | The record is closed only after the proxy and the announcement socket have stopped, and a late event is counted rather than written to a closed file | A tunnel reports its byte counts when it ends, and a refused approval is recorded as the session stops. Both run on their own goroutines, so closing the log first dropped exactly the events worth keeping |
+| D56 | `doctor` separates what the kernel enforces from what GlassJail decides by watching calls, and lists nothing it does not actually request | It reported a ✓ for UDP and UNIX-socket rules on kernels that have them, although no code asks for either. A tick that does not mean "the kernel enforces this" is worse than no tick |
 | D50 | GlassJail's own machinery is left out of the record: the announcement socket, the proxy's own port, writes to the standard devices, and runs of GlassJail's own binary | Otherwise every announcement appeared as a connection the agent made, every shell redirect as a file it changed, and every hook invocation as a program it ran |
 
 ## Milestones
@@ -243,7 +249,7 @@ Done:
 
 - [x] **Protected paths and file visibility** (D36-D40): `filesystem.protect` refuses changes to paths that run later on the user's machine, which the kernel's allowlist cannot express. Argument tests in the kernel filter keep it affordable
 - [x] Fuzzing for the policy parser and the destination-pattern parser; both survived roughly 28 million inputs with no failure
-- [x] Benchmarks, published in POLICY.md: full Go rebuild 4.63 s unsandboxed, 4.64 s inside the walls, 4.94 s with file watching (about 7%); `git status` unchanged
+- [x] Benchmarks, published in POLICY.md: full Go rebuild 4.8 s unsandboxed, 4.8 s inside the walls, 5.1 s with file watching (about 5%); `git status` unchanged
 
 - [x] **A bypass found and closed** (D41): io_uring would have let a process do file and network work without any of it passing through the filter, which would have made the two features above beside the point. Verified against the running kernel by a test
 - [x] **I11:** `policy upgrade` (D42)
@@ -284,11 +290,91 @@ Review findings fixed before commit:
 - A test used the test binary as the glassjail command, which re-ran the
   whole suite inside the sandbox; the entry point now dispatches `tool-call`
 
-### M8 v1.0
+### M8 v1.0 🔄
 
-- [ ] README, docs, demo recording
-- [ ] Signed releases (GoReleaser), install instructions
-- [ ] License
+- [x] **End-to-end audit** before release. What it found is below
+- [x] MIT license (I5 closed)
+- [x] Version stamped at build time; a source build reports its commit instead of claiming a release
+- [x] Release workflow: tagging `v*` builds static amd64 and arm64 binaries with checksums, after re-running the tests and checking the committed dashboard is current
+- [x] [WALKTHROUGH.md](WALKTHROUGH.md), generated from real runs rather than written by hand
+- [x] README: install instructions, how it is built, and a plain "what it does not do" section
+- [ ] Tag v0.1.0 and confirm the release workflow produces working binaries
+
+#### What the audit found
+
+Checked: every documented command and flag against the code (41 smoke
+checks, all passing), a clean clone building and testing with only Go,
+unfinished markers and stubs (none), dead code, and every open issue in the
+list below.
+
+- **A real bug, found by the smoke test:** with `-no-walls`, the command
+  received *only* `GLASSJAIL_TOOL_SOCKET` and no environment at all — not
+  even a `PATH`, so nothing could be found. M7 added the variable by
+  appending to a nil environment, which replaced it rather than adding to
+  it. `withEnv` now treats nil as "inherit this process's", with a test
+  that would have caught it
+- Removed a superseded function (`egress.ProcessFor`) whose only remaining
+  caller was its own test; the test now exercises `IdentifyCaller`'s
+  in-sandbox distinction instead, which is worth more
+- The design doc still described the stack as planned rather than as built:
+  it named YAML, SQLite, cobra, bubbletea and GoReleaser, none of which are
+  used. Corrected, with a note that the Go side ended up with no
+  dependencies at all
+
+Two reviews then went through the Go and the documentation line by line.
+Everything below was found that way and is fixed. Every fix but one carries
+a test that fails without it; the exception is the shutdown path in item 10,
+which needs 64 decisions blocked at once to reach.
+
+1. **Symbolic links broke the file watcher (D51).** `/proc` gives the
+   resolved path of every operation; policy paths were only expanded. In a
+   project reached through a link — `~/dev -> /mnt/ssd/dev`, an NFS home,
+   a dotfiles layout — every write in the project was refused with "the
+   policy does not allow changing anything here". The mirror image lost
+   protection instead: a `protect` entry spelled through a link did not
+   match, and the write was allowed and recorded as such
+2. **The same cause, in the guard that keeps GlassJail's own state out of
+   reach.** With `~/.config -> ~/dotfiles/config`, a policy granting
+   `~/dotfiles` passed the check and then had write access to the trust
+   store, which is how a command could approve its own policy. Both sides
+   of that comparison are now resolved
+3. **openat2's flags could not be trusted (D52)**
+4. **The proxy served callers it could not identify (D53)**
+5. **Abandoned prompts stayed pending and poisoned the next request (D54)**
+6. **Events could arrive after the record was closed (D55):** the message
+   was `record event: file already closed`, printed even under `-q`, and
+   the event — often a refusal — was lost
+7. **The tracker kept every announcement.** A command inside the sandbox
+   could grow the supervisor's memory by announcing in a loop (about 440 MB
+   per 100,000). It keeps only the calls that are open, bounded at 64; the
+   record on disk is where reports read them from anyway
+8. **`doctor` claimed kernel enforcement it never asked for (D56)**
+9. **No pattern could name an IPv6 destination.** `Parse` split on the last
+   colon, so an address was rejected; "always allow" on one produced
+   `[2001:db8::1]:443`, which the policy writer then refused as invalid.
+   Addresses are now parsed and compared as addresses, bracketed form
+   included, so every spelling of one address matches one pattern
+10. **Stopping the supervisor could hang** when all 64 decision slots were
+    taken and nothing was draining them
+11. **Smaller ones:** a control socket bound through `/proc/self/fd` was
+    unlinked by descriptor number at close, which could remove an unrelated
+    file; `Close` before `Serve` leaked the listener; an answer that raced
+    the timeout saved a policy rule while telling nobody it had decided
+    nothing
+12. **Documentation:** the opening of POLICY.md blurred the kernel/watched
+    line the rest of the project is careful about; several flags and
+    commands (`version`, `-no-record`, `report -json`, `sessions -n`,
+    `ui -port`/`-open`, `watch -v`, `tool-call -id`/`-socket`, session
+    prefixes, `NO_PROXY`) were in the binary and in no document, which
+    [CLI.md](CLI.md) now covers in full; the built-in policy summary was
+    missing three paths; the benchmark figures disagreed between two
+    documents and are re-measured below; and two transcripts had been
+    edited by hand into something the code does not print, so the README's
+    console blocks are now generated by `bin/readme-transcripts.sh`
+
+Deliberately not changed: `~/go/bin` was added to the default policy's
+executable paths, because `go install` puts GlassJail there and an agent
+needs to run `glassjail tool-call` from inside the sandbox.
 
 ## Open issues
 
@@ -296,9 +382,9 @@ Review findings fixed before commit:
 |---|---|---|---|
 | I1 | Go module proxy unreachable from the current development network | Blocks third-party Go libraries | Resolved in practice: the Go side is standard library only (D14), and the dashboard's npm registry is reachable. Revisit only if a Go dependency becomes necessary |
 | I2 | ~~Policy file format~~ | | Resolved: JSON (D10) |
-| I3 | ~~Landlock ABI 8 has no UDP or pathname-socket rules~~ | | Resolved for UDP: both routes are watched (D30, D43), with the usual caveat that an approval is not a hard boundary (I16). Local sockets are recorded, and ABI 9 kernels restrict them in the kernel |
+| I3 | Landlock ABI 8 has no UDP or pathname-socket rules, and GlassJail does not yet use the newer rights on kernels that have them | UDP destinations and local-socket paths are decided by watching calls on every kernel, so an approval is not a hard boundary (I16) | Both routes of UDP are watched (D30, D43) and local sockets are recorded. `doctor` lists both under what it watches rather than what the kernel enforces (D56). Requesting ABI 9/10 rights where available is the fix |
 | I4 | ~~Leftover processes~~ | | Resolved: D13 |
-| I5 | License not chosen | Release | Decide before v1.0 |
+| I5 | ~~License not chosen~~ | | Resolved: MIT |
 | I6 | The kernel's port rules are per port, for every host | Narrowed by D30: direct connections are now judged per host, but an approval is not a hard boundary, so a port in `connect` remains reachable on any host by a determined program | Strict policy opens no direct ports. Documented. Supervisor-side emulation would make it a boundary |
 | I7 | GlassJail can't run inside another GlassJail session: the kernel allows one seccomp listener per process tree (verified: `EBUSY`) | Running GlassJail's own test suite under GlassJail | The launcher now explains the error. Documented limitation |
 | I8 | ~~Programs that ignore the proxy settings fail silently~~ | | Resolved: D30 records every refused connection with its reason, live and in the report |
@@ -309,6 +395,8 @@ Review findings fixed before commit:
 | I13 | The dashboard has no automated browser test; its rendering is checked by hand with screenshots, and only its data and inlining are covered by Go tests | A rendering fault could reach a release | Add a headless browser check in CI if the dashboard keeps growing |
 | I14 | The Gemini CLI requires credentials before it makes any request, so its destinations could not be recorded | No verified profile for it | Noted in AGENTS.md with the method to work it out using your own credentials |
 | I15 | Recording every connection attempt is noisy: one request can try every address a name resolves to (one `curl` produced 28 events) | Large recordings on busy sessions; reports list raw addresses when no proxy is used | Live output shows each destination once; reports group with counts. Allowed file changes are capped at 20,000 per session (D40) |
+| I17 | A program that insists on `io_uring` or `openat2` cannot work inside the walls: both are refused with ENOSYS while GlassJail watches (D52) | A tool with no fallback would fail; none of the tools checked (go, git, curl, node, npm) does | Verified by running them. Documented in README and POLICY. Emulating openat2 in the supervisor would remove the need |
+| I18 | Identifying the process behind a proxy connection reads `/proc`, and a caller it cannot name is refused (D53) | On a system where `/proc` does not show the sandbox's own processes, the command would lose network access rather than silently lose the check | Verified working for curl, git, npm and node. An escape hatch would be a policy field, if a real system ever needs one |
 | I16 | Protection for paths inside the walls is not proof against a program built to defeat it: the path is read from the calling process's memory, which it could change immediately afterwards | A deliberate escape remains possible for paths inside a writable directory; paths outside the walls are refused by the kernel regardless | Stated plainly in POLICY.md. Supervisor-side emulation would close it, alongside I6 |
 
 ## Log
@@ -342,7 +430,7 @@ Review findings fixed before commit:
   three new ones recorded (I14, I15, and the pre-existing I13 reclassified).
 - **2026-12-05 (later still):** protected paths and file visibility (D36-D40).
   The kernel filter now tests call arguments, which is what makes watching
-  file changes cost about 7% instead of being unusable; without it every file
+  file changes cost about 5% instead of being unusable; without it every file
   a build reads would round-trip. Files that run later on the user's machine
   (git hooks, `.envrc`, editor task files) are protected by default, including
   against symlinks, renames and deletes. The syscall table is checked against
@@ -371,3 +459,20 @@ Review findings fixed before commit:
   Building it exposed that GlassJail's own machinery was showing up as the
   agent's activity — its announcement socket as connections, its helper as
   programs, shell redirects as file changes — all now left out. M6 closed.
+- **2026-12-05 (M8):** licence, version stamping, release workflow,
+  walkthrough, and the end-to-end audit above. Two line-by-line reviews found
+  eleven defects, each now fixed, all but one with a test that fails without
+  the fix. The two worth singling out: policy paths were never resolved through symbolic
+  links while the paths they were compared against always were, which refused
+  every file change in a project reached through a link and could quietly
+  drop a `protect` entry (D51) — and the same cause let a policy reach
+  GlassJail's own trust store through `~/.config`; and `openat2` kept its
+  flags where the calling process could change them after they were read, so
+  it is now refused like io_uring (D52). The rest: the proxy refuses callers
+  it cannot name (D53), abandoned prompts are withdrawn (D54), the record is
+  closed last (D55), `doctor` no longer claims kernel enforcement it never
+  requested (D56), IPv6 destinations can be written as rules at all, the
+  announcement tracker cannot grow without bound, and three lifecycle faults
+  in the control socket. Documentation gained [CLI.md](CLI.md) because a
+  dozen flags existed only in the binary, and the README's transcripts are
+  now generated from real runs instead of edited by hand.

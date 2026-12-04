@@ -8,7 +8,8 @@ Lima VM; editing and git stay on the host.
 
 - Go (version in `go.mod` or newer)
 - Linux with Landlock enabled and seccomp user-notify available.
-  `glassjail doctor` checks both. Development and CI currently run on Linux 7.0 (Landlock ABI 8).
+  `glassjail doctor` checks both. Development runs in a Lima VM on Linux 7.0
+  (Landlock ABI 8); CI runs on GitHub's `ubuntu-24.04` images, amd64 and arm64.
 - macOS: [Lima](https://lima-vm.io) (`brew install go lima`)
 - Node 22+ only to change the dashboard (`web/`)
 
@@ -21,11 +22,14 @@ case they fail.
 | Task | Command |
 |---|---|
 | Unit tests on the host | `make test` |
+| Build the binary (this platform / Linux) | `make build` / `make build-linux` |
+| `go vet` on darwin and both Linux architectures | `make vet` |
 | Create or start the VM | `make vm` |
 | Shell inside the VM (same path as the checkout) | `make vm-shell` |
 | Full test suite inside the VM | `make test-vm` |
 | Fuzz a parser | `go test -run xxx -fuzz FuzzParse ./internal/policy/` (or `./internal/hostrule/`) |
 | Build the dashboard | `make web` |
+| Check the committed dashboard matches its source | `make web-check` |
 | Build everything | `make all` |
 | Check kernel support | `go run ./cmd/glassjail doctor` (inside Linux) |
 | Stop / delete the VM | `make vm-stop` / `make vm-delete` |
@@ -49,5 +53,10 @@ The same build serves two purposes:
   data into one file that opens anywhere with no server. The page keeps a
   placeholder (`/*GLASSJAIL_DATA*/null`) for that data; leave it in place.
 
-To work on the dashboard against a live session, run `glassjail ui` and then
-`npm run dev` in `web/`, proxying `/api` to the port `ui` printed.
+To work on the dashboard, `make web && glassjail ui` is the loop: the build
+takes a second or two, and the page reloads against a real session with real
+data. `npm run dev` serves the page with hot reload, but its API requests go
+to the dev server rather than to `glassjail ui`, and the session data and the
+approval endpoints are not there — so it is useful for layout and styling
+only. `glassjail report -html` is the other quick way to see a page with real
+data in it.

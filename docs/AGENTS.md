@@ -10,6 +10,11 @@ glassjail policy init -profile claude        # or npm, git, or several: -profile
 glassjail policy profiles                    # what each profile grants, and how it was checked
 ```
 
+There are three profiles — `claude`, `npm`, and `git` — because a profile
+records what was observed, and those are the tools that were run. For
+anything else, including the Gemini CLI, work it out with the method below;
+it takes one run.
+
 A profile starts from the strict policy — all network traffic through
 GlassJail's proxy, unknown destinations paused for approval — and adds the
 places the tool keeps its own state plus the destinations it talks to.
@@ -21,7 +26,7 @@ reading the report. Kernel 7.0, Landlock ABI 8.
 
 | Tool | Destinations it asked for | Its own state | Notes |
 |---|---|---|---|
-| Claude Code 2.1 (`claude -p`) | `api.anthropic.com:443` | `~/.claude`, `~/.claude.json` | Works under the walls. Spawns `ripgrep` to list files, which shows up in the process tree |
+| Claude Code 2.1 (`claude -p`) | `api.anthropic.com:443` | `~/.claude`, `~/.claude.json`, `~/.claude.json.backup` | Works under the walls. Spawns `ripgrep` to list files, which shows up in the process tree |
 | npm 9 (`npm install`) | `registry.npmjs.org:443` | `~/.npm` | Honors the proxy settings |
 | git (`git clone` over HTTPS) | `github.com:443` | `~/.gitconfig`, `~/.config/git` | Runs `git-remote-https` as a child |
 | Gemini CLI 0.x (`gemini -p`) | not determined | `~/.gemini` | It requires credentials before making any request, so a run without them reveals nothing. Use the method below with your own credentials |
@@ -83,6 +88,11 @@ An agent announces each tool call as it starts and finishes:
 glassjail tool-call start -tool Read -detail src/main.go
 glassjail tool-call end
 ```
+
+Calls that nest get an `-id` to pair a start with its end
+(`-id read-main`); without one, an end closes the most recent open call.
+`-socket` overrides where the announcement goes, which is otherwise
+`$GLASSJAIL_TOOL_SOCKET`. [CLI.md](CLI.md#tool-call) has the full list.
 
 Run inside a session, those find their way to GlassJail on their own: the
 session puts the address in `GLASSJAIL_TOOL_SOCKET`. Every action recorded

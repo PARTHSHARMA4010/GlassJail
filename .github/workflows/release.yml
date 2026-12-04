@@ -1,0 +1,66 @@
+name: release
+
+# Tagging v* publishes static binaries. The dashboard is already committed,
+# so a release needs nothing but Go.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - name: The committed dashboard matches its source
+        run: |
+          if ! git diff --quiet -- internal/ui/dist; then
+            echo "internal/ui/dist is out of date; run 'make web' and commit before tagging." >&2
+            exit 1
+          fi
+
+      - run: go vet ./...
+      - run: go test ./...
+        env:
+          GLASSJAIL_REQUIRE_KERNEL: "1"
+
+      - name: Build
+        run: |
+          version="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            name="glassjail_${version}_linux_${arch}"
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
+              go build -trimpath -ldflags "-s -w -X main.version=${version}" \
+              -o "dist/${name}/glassjail" ./cmd/glassjail
+            cp README.md LICENSE "dist/${name}/"
+            tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+            rm -rf "dist/${name}"
+          done
+          cd dist && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes "Static Linux binaries. Verify with \`sha256sum -c SHA256SUMS\`.
+
+Requires Linux with Landlock and seccomp user-notify; run \`glassjail doctor\` to check. See the README for what it does." \
+            dist/*.tar.gz dist/SHA256SUMS
