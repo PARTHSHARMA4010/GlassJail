@@ -3,7 +3,7 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-04 · **Current milestone:** M2 (Walls), next up
+**Last updated:** 2026-12-04 · **Current milestone:** M3 (Doorman + network), next up
 
 ## Status at a glance
 
@@ -11,8 +11,8 @@ issues. [PLAN.md](PLAN.md) holds the high-level design.
 |---|---|---|
 | M0 Foundation | ✅ Done (2026-12-04) | Dev VM, CI, `doctor`, proofs of Landlock + seccomp notify |
 | M1 Visibility | ✅ Done (2026-12-04) | `glassjail run` logs every program the command executes |
-| M2 Walls | ⏭️ Next | Policy file, Landlock confinement, env scrubbing |
-| M3 Doorman + network | ⏳ Planned | Egress proxy, approvals, `glassjail watch` |
+| M2 Walls | ✅ Done (2026-12-04) | Trusted JSON policy, Landlock confinement, env scrubbing, cleanup |
+| M3 Doorman + network | ⏭️ Next | Egress proxy, approvals, `glassjail watch` |
 | M4 Flight recorder | ⏳ Planned | SQLite event store, `sessions`, `report` |
 | M5 Control room | ⏳ Planned | Web dashboard, HTML report |
 | M6 Hardening | ⏳ Planned | Race-free emulation, fuzzing, benchmarks |
@@ -43,6 +43,10 @@ turns any skip into a failure).
 | D7 | `go 1.24` in `go.mod` | Builds with older toolchains, with no toolchain download |
 | D8 | macOS development through a Lima VM template, with the checkout mounted at the same path | Disposable, reproducible Linux environment |
 | D9 | Exit codes follow container conventions: 125 GlassJail failure, 126 not executable, 127 not found, 128+N killed by signal N | Familiar to scripts and CI |
+| D10 | Policy format is JSON, decoded strictly (unknown fields are errors) | Standard library only; a typo can't silently weaken a policy |
+| D11 | Policy files are trusted by content hash (direnv model). A changed policy, or a deleted trusted one, stops `run`. A policy may not grant write access to the trust store | The sandboxed command can write its project, including its policy |
+| D12 | Network is unrestricted unless the policy has a `network` section | Landlock TCP rules are port-only (they can't single out loopback), so a default port list would break local test servers. Per-destination control is M3's proxy |
+| D13 | When the main process exits, leftover processes get SIGTERM, then SIGKILL after 2 s. The supervisor is a child subreaper and detects the main process's exit with `waitid(WNOWAIT)` | A session must not outlive its command; `cmd.Wait` alone blocks while leftovers hold output pipes |
 
 ## Milestones
 
@@ -82,18 +86,35 @@ asm, link, git); CI green on both architectures.
 Follow-ups: `execveat` is handled but has no dedicated test yet (it's rare in
 practice; to be added with M2's launcher tests).
 
-### M2 Walls
+### M2 Walls ✅
 
-- [ ] Mask requested Landlock rights by the detected ABI (best effort, reported by `doctor`)
-- [ ] Policy file (format: see I2): filesystem read / write / execute allowlists, network ports
-- [ ] Filesystem: project read-write, toolchains read+execute, temp read-write, agent config dir
-- [ ] Executable allowlist via `LANDLOCK_ACCESS_FS_EXECUTE`
-- [ ] TCP connect/bind allowlist (ABI 4)
-- [ ] Signal and abstract-socket scoping (ABI 6)
-- [ ] Environment scrubbing (allowlist)
-- [ ] Descriptor hygiene before exec
-- [ ] Process-tree cleanup when the session ends (child subreaper)
-- [ ] Tests: every rule type enforced end to end
+- [x] Landlock rights sized to the detected ABI. A policy that restricts TCP on a kernel below ABI 4 fails closed
+- [x] Policy file (`internal/policy`, D10): read / write / execute lists, optional TCP ports, env pass/set. [docs/POLICY.md](POLICY.md)
+- [x] Built-in default: project + temp + tool caches writable, system dirs read+execute, rest of home invisible
+- [x] Executable allowlist via `LANDLOCK_ACCESS_FS_EXECUTE`
+- [x] TCP connect/bind allowlist (ABI 4)
+- [x] Signal and abstract-socket scoping (ABI 6), always on when available
+- [x] Environment scrubbing (allowlist), `GLASSJAIL=1` marker
+- [x] Descriptor hygiene: `close_range(CLOSE_RANGE_CLOEXEC)` before exec
+- [x] Leftover processes ended at session end (D13)
+- [x] Trust model (D11): `policy init | trust | forget | show`
+- [x] Launch plan sent over fd 5 (argv, env, walls)
+- [x] Tests: read / write / execute / TCP / signal-scope enforcement, exact env, only fds 0-2, leftovers ended, `execveat` (M1 follow-up), policy parsing/resolution/trust/load, CLI glue
+
+Acceptance (verified in the dev VM with the built-in policy):
+- `cat ~/.ssh/...` → Permission denied
+- writing to `~` → denied, and no file is created
+- project work → fine
+- `GITHUB_TOKEN` / `AWS_SECRET_ACCESS_KEY` → stripped
+- `go build` and `git log` → work
+- A sandboxed edit of `.glassjail.json` (adding `~`) → next run refuses; `policy show` reveals the change
+- A sandboxed deletion of `.glassjail.json` → refused
+- Running from `~` → refused, with an explanation
+
+Review findings fixed before commit:
+- `cmd.Wait` blocking on pipes held by leftovers (D13)
+- Policy downgrade by deleting a trusted policy (`MissingError`)
+- Unclear error when run from the home directory
 
 ### M3 Doorman + network
 
@@ -137,11 +158,13 @@ practice; to be added with M2's launcher tests).
 
 | # | Issue | Impact | Plan |
 |---|---|---|---|
-| I1 | Go module proxy unreachable from the current development network | Blocks third-party libraries | Standard library through M2; resolve before M3 (TUI) / M4 (SQLite) |
-| I2 | Policy file format: YAML needs a library; JSON is stdlib-only | M2 | Decide at M2 start |
-| I3 | Current kernels expose Landlock ABI 8: no pathname-UNIX-socket (ABI 9) or UDP (ABI 10) rules | Those protections are supervisor-enforced | Detect at runtime; enable automatically on newer kernels |
-| I4 | Processes left running after the main command exits stay confined, but are not yet cleaned up | Stray background processes | M2 subreaper |
+| I1 | Go module proxy unreachable from the current development network | Blocks third-party libraries | Resolve before the M3 TUI and M4 SQLite work, or build those on the standard library |
+| I2 | ~~Policy file format~~ | | Resolved: JSON (D10) |
+| I3 | Current kernels expose Landlock ABI 8: no pathname-UNIX-socket (ABI 9) or UDP (ABI 10) rules | Those channels aren't confined yet | M3 doorman intercepts `connect`/`sendto`; Landlock rules switch on automatically on newer kernels |
+| I4 | ~~Leftover processes~~ | | Resolved: D13 |
 | I5 | License not chosen | Release | Decide before v1.0 |
+| I6 | Landlock TCP rules are per port, for every host | A port allow-list is coarse | M3 egress proxy decides per domain |
+| I7 | GlassJail can't run inside another GlassJail session: the kernel allows one seccomp listener per process tree (verified: `EBUSY`) | Running GlassJail's own test suite under GlassJail | The launcher now explains the error. Documented limitation |
 
 ## Log
 
@@ -149,4 +172,6 @@ practice; to be added with M2's launcher tests).
   both architectures, `doctor`, seccomp and Landlock proofs. Post-M0 review
   fixes (memory-read order, Serve stop, CI must not skip). Runbook created.
   M1 completed: `glassjail run` with exec events, JSON Lines output, exit
-  status and signal propagation.
+  status and signal propagation. M2 completed: trusted JSON policies,
+  Landlock walls (filesystem, exec, TCP, scoping), env scrubbing, descriptor
+  hygiene, leftover cleanup, `policy` commands.
