@@ -46,7 +46,7 @@ func readChild() {
 		os.Exit(code)
 	}
 
-	rs, err := New(AccessFSReadFile | AccessFSReadDir)
+	rs, err := New(Attr{HandledFS: AccessFSReadFile | AccessFSReadDir})
 	if err != nil {
 		fail(exitSetupError, err)
 	}
