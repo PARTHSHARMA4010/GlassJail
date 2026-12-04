@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>GlassJail</title>
+    <script>
+      // `glassjail report -html` replaces the placeholder with the session's
+      // data, so the page works with no server. Served live, it stays null
+      // and the dashboard fetches from the API instead.
+      window.__GLASSJAIL__ = /*GLASSJAIL_DATA*/null;
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./src/main.tsx"></script>
+  </body>
+</html>
