@@ -143,8 +143,13 @@ func Strict() *Policy {
 }
 
 // StrictJSON returns Strict() formatted for a policy file.
-func StrictJSON() []byte {
-	b, err := json.MarshalIndent(Strict(), "", "  ")
+func StrictJSON() []byte { return mustJSON(Strict()) }
+
+// JSON formats a policy for a policy file.
+func JSON(p *Policy) []byte { return mustJSON(p) }
+
+func mustJSON(p *Policy) []byte {
+	b, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		panic("policy: " + err.Error())
 	}
