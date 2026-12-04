@@ -116,9 +116,13 @@ untouched.
 - If nobody answers within `ask_timeout`, the connection is refused.
 - Several watchers can attach at once; the first answer wins.
 
+`glassjail ui` answers the same prompts in a browser, and shows the session's
+destinations, programs, and timeline as it goes.
+
 Only you can answer: the control channel is a private socket guarded by a
 per-session secret that the confined command cannot read, and watchers inside the
-sandbox are turned away.
+sandbox are turned away. The dashboard listens on loopback only and requires the
+key in the link it prints.
 
 ## Trust
 

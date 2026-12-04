@@ -2,9 +2,11 @@
 
 **See and control everything your AI coding agent does.**
 
-GlassJail runs AI coding agents inside a kernel-enforced sandbox on Linux. Risky actions pause for your approval, and every command, file write, and network connection is recorded in a timeline you can inspect.
+GlassJail runs AI coding agents inside a kernel-enforced sandbox on Linux. Your secrets stay out of reach, new network destinations pause for your approval, and every command, connection, and byte count is recorded in a timeline you can inspect afterwards.
 
-> 🚧 Early development. Design: [docs/PLAN.md](docs/PLAN.md) · Status: [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)
+> 🚧 Early development. Design: [docs/PLAN.md](docs/PLAN.md) · Policy reference: [docs/POLICY.md](docs/POLICY.md) · Status: [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)
+
+![A GlassJail session report: blocked and allowed destinations, programs, process tree, and timeline](docs/images/report.png)
 
 ## What works today
 
@@ -14,17 +16,16 @@ GlassJail runs AI coding agents inside a kernel-enforced sandbox on Linux. Risky
 $ glassjail run -- cat ~/.ssh/id_ed25519
 glassjail: walls on: built-in default policy · Landlock ABI 8 · network unrestricted
 cat: /home/dev/.ssh/id_ed25519: Permission denied
-glassjail: session 20261204-134318-bf81 recorded (1 events): glassjail report 20261204-134318-bf81
 
 $ GITHUB_TOKEN=ghp_... glassjail run -q -- env | grep -c TOKEN
 0
 ```
 
-- **The walls** limit where the command may read, write, and run programs, and optionally which TCP ports it may use.
+- **The walls** limit where the command may read, write, and run programs, and which network destinations it may reach.
 - **The policy** is a [JSON file](docs/POLICY.md) in your project. It is only used once you have approved its exact content, so the command can't loosen its own walls.
 - **When the command ends,** any background processes it left running are stopped.
 
-**Decide what reaches the network, live.** With `glassjail policy init -strict`, a command can only talk to the network through GlassJail's local proxy. Known destinations pass, and anything new pauses until you answer, in a second terminal so the agent's screen stays clean:
+**Decide what reaches the network, live.** With `glassjail policy init -strict`, a command can only talk to the network through GlassJail's local proxy. Known destinations pass, and anything new pauses until you answer — in a second terminal, so the agent's screen stays clean:
 
 ```console
 $ glassjail run -- claude                      # terminal 1: the agent
@@ -39,37 +40,32 @@ $ glassjail watch                              # terminal 2: you
   → allowed always (saved to the policy)
 ```
 
-A program that tries to skip the proxy is stopped by the kernel, and the proxy itself refuses destinations on local or private networks. See [docs/POLICY.md](docs/POLICY.md).
+A program that tries to skip the proxy is stopped by the kernel, and the proxy itself refuses destinations on local or private networks.
 
-**Look back at what happened.** Every run is recorded, and `glassjail report` summarizes it:
+**Or answer in the browser.** `glassjail ui` opens a dashboard for the session: what ran, where it connected, and any prompt waiting for you.
+
+![The dashboard with an approval prompt: the program asking, the destination, and six ways to answer](docs/images/approval.png)
 
 ```console
-$ glassjail report
-Session   20261204-131232-77ba
-Command   sh -c "ls src >/dev/null; git status --short | wc -l"
-Result    exit 0 after 24ms
-Walls     on · built-in default policy · Landlock ABI 8
-
-Programs  4 runs of 4 programs
-      1  /usr/bin/git
-      ...
-
-Process tree
-  [29996] sh -c "ls src >/dev/null; git status --short | wc -l"
-  ├─ [30005] ls src
-  ├─ [30006] git status --short
-  └─ [30007] wc -l
-
-Timeline
-    +0.004s  exec [29996] /usr/bin/sh -c "ls src >/dev/null; git status --short | wc -l"
-    ...
+$ glassjail ui
+Dashboard for session 20261204-191422-3c0f
+  http://127.0.0.1:52431/?t=…
+  Live: approval prompts can be answered here.
 ```
 
-- **`glassjail sessions`** lists past runs.
-- **`glassjail report <id>`** shows any one of them; `-json` gives machine-readable output.
-- **The recordings are kept private** in `~/.local/state/glassjail`, and a policy can never let the sandboxed command rewrite them.
+The dashboard is reachable only from your own machine, and only with the link it prints.
 
-**Watch live.** `-v` prints every program a command runs, including everything its children start, and every connection it makes:
+**Look back at what happened.** Every run is recorded:
+
+```console
+$ glassjail sessions                 # list past runs
+$ glassjail report                   # summarize the last one
+$ glassjail report -html report.html # one shareable file, no server needed
+```
+
+The recordings are kept private in `~/.local/state/glassjail`, and a policy can never let the sandboxed command rewrite them.
+
+**Watch live.** `-v` prints every program a command runs and every connection it makes:
 
 ```console
 $ glassjail run -v -- sh -c 'echo hi | wc -c; git --version'
@@ -80,10 +76,7 @@ glassjail: exec [25261] /usr/bin/git --version
 git version 2.53.0
 ```
 
-- Blocked connections are always printed; everything else waits for `-v`.
-- `-o events.jsonl` also writes every event as JSON Lines.
-- `-q` hides GlassJail's own messages.
-- The command's exit status is preserved.
+Blocked connections are always printed; everything else waits for `-v`. `-o events.jsonl` also writes every event as JSON Lines, and `-q` hides GlassJail's own messages.
 
 **Check what your kernel supports:**
 
@@ -97,4 +90,6 @@ $ glassjail doctor
 go build -o bin/glassjail ./cmd/glassjail
 ```
 
-Requires Linux with Landlock and seccomp user-notify. On macOS, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+The dashboard is built into the repository, so building GlassJail needs only Go. To change the dashboard itself, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+Requires Linux with Landlock and seccomp user-notify. On macOS, development happens in a small Linux VM; see the development guide.

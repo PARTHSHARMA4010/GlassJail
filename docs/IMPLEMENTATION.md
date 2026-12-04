@@ -3,7 +3,7 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-04 · **Current milestone:** M5 (Control room), next up
+**Last updated:** 2026-12-05 · **Current milestone:** M6 (Hardening), next up
 
 ## Status at a glance
 
@@ -14,8 +14,8 @@ issues. [PLAN.md](PLAN.md) holds the high-level design.
 | M2 Walls | ✅ Done (2026-12-04) | Trusted JSON policy, Landlock confinement, env scrubbing, cleanup |
 | M3 Doorman + network | ✅ Done (2026-12-04) | Egress proxy, per-destination rules, live approvals via `glassjail watch` |
 | M4 Flight recorder | ✅ Done (2026-12-04, ahead of M3) | Session store, `sessions`, `report` |
-| M5 Control room | ⏭️ Next | Web dashboard, HTML report |
-| M6 Hardening | ⏳ Planned | Race-free emulation, fuzzing, benchmarks |
+| M5 Control room | ✅ Done (2026-12-05) | Web dashboard, live approvals in the browser, shareable HTML report |
+| M6 Hardening | ⏭️ Next | Race-free emulation, fuzzing, benchmarks, limitation work |
 | M7 Intent vs reality | ⏳ Planned | Agent hook adapters, tool-call attribution |
 | M8 v1.0 | ⏳ Planned | Docs, demo, signed releases |
 
@@ -56,6 +56,12 @@ turns any skip into a failure).
 | D20 | The proxy requires its own per-session credential, carried in the proxy URL. It is separate from the watcher token | Other local users and processes can't borrow the proxy |
 | D21 | `run` prints exec and connection lines only with `-v`; blocked connections always print | Interactive agents own the terminal; routine lines would corrupt their screen. Everything is recorded anyway |
 | D22 | Control sockets with long paths are reached through `/proc/self/fd/N/` | The kernel limits socket paths to 107 bytes; deep home directories exceed that |
+| D23 | One dashboard codebase (React + TypeScript, Vite) serves two modes: `glassjail ui` over loopback, and a single-file report with the script, styles, and data inlined. The page keeps a `/*GLASSJAIL_DATA*/null` placeholder the report replaces | A shareable report and a live dashboard would otherwise drift apart. A saved report needs no server, so it can be attached to a review or an incident note |
+| D24 | The built dashboard (`internal/ui/dist`) is committed, and CI fails if it does not match `web/` | Building GlassJail needs only Go, so `go install` yields a working binary |
+| D25 | The dashboard binds 127.0.0.1 only and requires a per-run key: the link carries it once, then a strict same-site HttpOnly cookie authenticates the page's own script, stylesheet, and event stream. Requests must also carry a loopback `Host`, and POSTs a same-origin `Origin` | A browser cannot add a header to subresource or EventSource requests, so a header-only scheme left the page blank. The Host check stops a public page that resolves a name to 127.0.0.1 from reaching the session |
+| D26 | The page's content-security policy allows nothing by default and lists the digest of the page's own inline script instead of permitting inline scripts | The one inline script is the data placeholder; a digest keeps the policy strict |
+| D27 | Live updates drive the prompts immediately, and the grouped panels refresh from the server shortly after any activity | The server already groups destinations and builds the process tree; repeating that in the browser would be a second implementation to keep in step |
+| D28 | The dashboard's own files are served with content types from a table in the binary | The machine's MIME database varies; a stylesheet served as `text/plain` is refused by browsers |
 
 ## Milestones
 
@@ -175,17 +181,45 @@ Review findings fixed before commit:
 Moved to after M3: file-write events and protected paths inside the project.
 They depend on the doorman intercepting file operations.
 
-### M5 Control room (web)
+### M5 Control room ✅
 
-- [ ] `glassjail ui`: loopback only, per-launch token, Host/Origin checks
-- [ ] React + TypeScript dashboard: live feed, timeline, process tree, network view, approvals
-- [ ] Self-contained HTML session report
+- [x] `glassjail ui [session]` (`internal/ui`): loopback only, per-run key, picks the running session by default (D25)
+- [x] API: session list, session page, live event stream (server-sent events), answer endpoint
+- [x] Live relay from a running session's control channel, with the pending prompts and fan-out to several pages
+- [x] Dashboard (`web/`, D23): header with status and policy facts, approval card with six choices and a queue, network panel (blocked first, reasons, programs, byte counts), programs with run counts, process tree, filterable timeline, session picker
+- [x] `glassjail report -html file` writes one self-contained file (`-` for standard output), mode 0600
+- [x] Content-security policy with the inline script's digest (D26); explicit content types (D28)
+- [x] Error boundary and a visible message instead of a blank page
+- [x] CI job: typecheck, build, and fail if the committed dashboard is stale (D24)
+- [x] Tests: anonymous denial on every route, the cookie flow, non-loopback `Host` refused, cross-origin POST refused, scope validation, answers refused for finished sessions, the stream (request → answer → resolution → event → ended), the real built dashboard inlined into a self-contained report, and the escaping of session data placed in a script block
+
+Acceptance (dev VM, real browser): a finished session's report renders from
+`file://` with no network access; the same dashboard served by `glassjail ui`
+renders over loopback; a session with two destinations awaiting approval shows
+the prompt with the asking program and its queue.
+
+Review findings fixed before commit:
+- **A blank page in both modes, three separate causes:** reading browser storage threw for a `file://` page; the inlined script ran before the mount point existed (the module version was deferred); and the policy header refused the page's own inline script
+- The stylesheet was served as `text/plain`, so browsers refused it
+- The page's script and stylesheet could not carry the key, so they were refused (D25)
+- A running session's event count read zero, because the stored count is only written when a session ends
+- Program paths rendered as `usr/bin/curl/`: a left-truncation trick moved the leading slash
+- The network panel said "No connections yet" while connections were waiting for approval
 
 ### M6 Hardening
 
-- [ ] Supervisor-side emulation for race-sensitive decisions
+The milestone that closes out the tracked limitations. In priority order:
+
+- [ ] **I10 first:** run real agents (Claude Code, Gemini CLI, OpenCode) under a strict policy; record the destinations each one needs and ship them as named profiles (`policy init -profile claude`). Nothing else matters if the tool cannot run the agents it is for
+- [ ] **I8/I3:** intercept `connect` and `sendto` with seccomp notify, so connections the kernel refuses are recorded and reported instead of failing silently, and UDP is covered on kernels below Landlock ABI 10
+- [ ] **I6:** per-host decisions for direct TCP, from the same interceptor
+- [ ] Supervisor-side emulation for race-sensitive decisions (D4)
+- [ ] File-write events and protected paths inside the project (moved from M4)
 - [ ] Additional hard-blocked system calls
-- [ ] Fuzz the policy parser; benchmarks on real workloads; security review
+- [ ] **I11:** `policy upgrade` to bring an older policy file up to the current defaults
+- [ ] Fuzz the policy parser and the destination-pattern parser
+- [ ] Benchmarks on real workloads (`npm ci`, `go build`); publish the overhead
+- [ ] Security review pass over the whole surface
 
 ### M7 Intent vs reality
 
@@ -203,7 +237,7 @@ They depend on the doorman intercepting file operations.
 
 | # | Issue | Impact | Plan |
 |---|---|---|---|
-| I1 | Go module proxy unreachable from the current development network | Blocks third-party libraries | Everything through M4 is standard library only. Resolve before M5 if the dashboard needs a Go dependency (the web UI itself is npm, built separately) |
+| I1 | Go module proxy unreachable from the current development network | Blocks third-party Go libraries | Resolved in practice: the Go side is standard library only (D14), and the dashboard's npm registry is reachable. Revisit only if a Go dependency becomes necessary |
 | I2 | ~~Policy file format~~ | | Resolved: JSON (D10) |
 | I3 | Current kernels expose Landlock ABI 8: no pathname-UNIX-socket (ABI 9) or UDP (ABI 10) rules | UDP, including DNS, is unrestricted, so the proxy is not a complete barrier against a determined program on these kernels. UNIX sockets (for example the Docker socket) are reachable if the path is | Documented in POLICY.md "Limits". Landlock rules switch on automatically on newer kernels. M6: intercept `connect`/`sendto` with seccomp notify |
 | I4 | ~~Leftover processes~~ | | Resolved: D13 |
@@ -212,8 +246,10 @@ They depend on the doorman intercepting file operations.
 | I7 | GlassJail can't run inside another GlassJail session: the kernel allows one seccomp listener per process tree (verified: `EBUSY`) | Running GlassJail's own test suite under GlassJail | The launcher now explains the error. Documented limitation |
 | I8 | Programs that ignore `HTTPS_PROXY` (SSH, database clients, some Node tools) can't reach the network under a proxy policy, and the kernel refuses silently | Confusing failures | By design; documented. M6: log refused connects so `report` can say what was blocked |
 | I9 | Upstream corporate proxies aren't supported: the egress proxy dials destinations directly | Networks that require a proxy | Add an `upstream` option if needed |
-| I10 | Real agent TUIs (Claude Code and others) haven't been run under a strict policy yet | Unknown startup destinations and proxy support in each agent | Test with real agents before the demo (M7/M8); document their required allow rules |
-| I11 | Policy files written by an earlier version keep their old path lists (for example the DNS fix doesn't reach them) | Pre-release only | Documented in POLICY.md; consider a `policy upgrade` before v1.0 |
+| I10 | Real agent TUIs (Claude Code and others) have not been run under a strict policy yet | **The biggest open risk:** unknown startup destinations, and unknown proxy support in each agent | First task of M6: run each agent, record what it needs, ship named profiles |
+| I11 | Policy files written by an earlier version keep their old path lists (for example the DNS fix does not reach them) | Pre-release only | Documented in POLICY.md; `policy upgrade` in M6 |
+| I12 | A browser screenshot of a live dashboard cannot be taken with a plain headless run: the open event stream means the page never reports itself finished | Only affects capturing images for documentation | Screenshots come from a saved report carrying the live session's own data. Use a devtools-driven capture if live images are ever needed |
+| I13 | The dashboard has no automated browser test; its rendering is checked by hand with screenshots, and only its data and inlining are covered by Go tests | A rendering fault could reach a release | Add a headless browser check in CI during M6 if the dashboard keeps growing |
 
 ## Log
 
@@ -228,3 +264,10 @@ They depend on the doorman intercepting file operations.
   default policy. M3 completed: egress proxy with per-destination rules,
   live approvals through `glassjail watch`, network events in recordings and
   reports, strict policy profile, and a fix for DNS inside the default walls.
+- **2026-12-05:** M5 completed: `glassjail ui` dashboard (live approvals,
+  destinations, process tree, timeline) and `glassjail report -html` as one
+  shareable file, from a single dashboard codebase. Six faults found and fixed
+  while checking it in a real browser, including three separate causes of a
+  blank page. Added a CI job that rebuilds the dashboard and rejects a stale
+  committed build. M6 re-planned around the tracked limitations, with real
+  agents under a strict policy as the first task.

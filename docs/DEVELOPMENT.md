@@ -10,6 +10,7 @@ Lima VM; editing and git stay on the host.
 - Linux with Landlock enabled and seccomp user-notify available.
   `glassjail doctor` checks both. Development and CI currently run on Linux 7.0 (Landlock ABI 8).
 - macOS: [Lima](https://lima-vm.io) (`brew install go lima`)
+- Node 22+ only to change the dashboard (`web/`)
 
 Kernel-dependent tests skip on machines without these features, unless
 `GLASSJAIL_REQUIRE_KERNEL=1` is set (CI and `make test-vm` set it), in which
@@ -23,9 +24,29 @@ case they fail.
 | Create or start the VM | `make vm` |
 | Shell inside the VM (same path as the checkout) | `make vm-shell` |
 | Full test suite inside the VM | `make test-vm` |
+| Build the dashboard | `make web` |
+| Build everything | `make all` |
 | Check kernel support | `go run ./cmd/glassjail doctor` (inside Linux) |
 | Stop / delete the VM | `make vm-stop` / `make vm-delete` |
 
 The VM is disposable: `make vm-delete && make vm` rebuilds it from
 `dev/lima.yaml`. The checkout is mounted read-write at the same absolute path,
 so builds inside the VM see host edits immediately.
+
+## The dashboard
+
+`web/` holds the dashboard (React, TypeScript, Vite). `make web` builds it into
+`internal/ui/dist`, which is **committed**: that way building GlassJail needs
+only Go, and `go install` gives a working binary. CI rebuilds the dashboard and
+fails if the committed output no longer matches the source, so run `make web`
+and commit the result whenever you change `web/`.
+
+The same build serves two purposes:
+
+- `glassjail ui` serves it over loopback and streams live updates.
+- `glassjail report -html` inlines the script, the styles, and the session's
+  data into one file that opens anywhere with no server. The page keeps a
+  placeholder (`/*GLASSJAIL_DATA*/null`) for that data; leave it in place.
+
+To work on the dashboard against a live session, run `glassjail ui` and then
+`npm run dev` in `web/`, proxying `/api` to the port `ui` printed.
