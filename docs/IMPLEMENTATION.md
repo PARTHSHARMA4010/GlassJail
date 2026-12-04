@@ -3,7 +3,7 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-05 · **Current milestone:** M8 (v1.0), in progress
+**Last updated:** 2026-12-05 · **Current milestone:** none; v0.1.0 released
 
 ## Status at a glance
 
@@ -17,7 +17,7 @@ issues. [PLAN.md](PLAN.md) holds the high-level design.
 | M5 Control room | ✅ Done (2026-12-05) | Web dashboard, live approvals in the browser, shareable HTML report |
 | M6 Hardening | ✅ Done (2026-12-05) | Connection and file interception, profiles, `policy suggest`, io_uring closed, fuzzing, benchmarks, security review |
 | M7 Intent vs reality | ✅ Done (2026-12-05) | Tool-call announcements, attribution, unannounced-activity reporting |
-| M8 v1.0 | 🔄 In progress | Licence, version stamping, release workflow, walkthrough, audit and its eleven fixes; tag remains |
+| M8 v1.0 | ✅ Done (2026-12-05) | Licence, version stamping, release workflow, walkthrough, command reference, audit and its eleven fixes, v0.1.0 published |
 
 ## Verified environment
 
@@ -234,7 +234,7 @@ Review findings fixed before commit:
 - Program paths rendered as `usr/bin/curl/`: a left-truncation trick moved the leading slash
 - The network panel said "No connections yet" while connections were waiting for approval
 
-### M6 Hardening 🔄
+### M6 Hardening ✅
 
 The milestone that closes out the tracked limitations.
 
@@ -290,7 +290,7 @@ Review findings fixed before commit:
 - A test used the test binary as the glassjail command, which re-ran the
   whole suite inside the sandbox; the entry point now dispatches `tool-call`
 
-### M8 v1.0 🔄
+### M8 v1.0 ✅
 
 - [x] **End-to-end audit** before release. What it found is below
 - [x] MIT license (I5 closed)
@@ -300,7 +300,7 @@ Review findings fixed before commit:
 - [x] README: install instructions, how it is built, and a plain "what it does not do" section
 - [x] [CLI.md](CLI.md): every command, flag and environment variable, including the dozen that existed only in the binary's help
 - [x] Release build verified by running the workflow's own build steps and the packaged binary (`glassjail version`, `doctor`, a confined run) before any tag exists
-- [ ] Tag v0.1.0, which publishes the release
+- [x] Tagged v0.1.0: the workflow published amd64 and arm64 binaries with checksums, verified by downloading the release, checking the sums, and running the published binary (version, a confined run, a refused read of an SSH key)
 
 #### What the audit found
 
@@ -477,4 +477,10 @@ needs to run `glassjail tool-call` from inside the sandbox.
   announcement tracker cannot grow without bound, and three lifecycle faults
   in the control socket. Documentation gained [CLI.md](CLI.md) because a
   dozen flags existed only in the binary, and the README's transcripts are
-  now generated from real runs instead of edited by hand.
+  now generated from real runs instead of edited by hand. v0.1.0 tagged and
+  published: amd64 and arm64 static binaries with checksums, verified by
+  downloading them back, checking the sums, and running the published binary.
+  All eight milestones closed. What stays open is in the issue table, and I6,
+  I16, I17 and I18 are the ones that would shape a v2: supervisor-side
+  emulation would turn the watched decisions into real boundaries and remove
+  the need to refuse openat2.
