@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/kerneltest"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sys"
 )
 
@@ -74,9 +75,7 @@ func readChild() {
 }
 
 func TestRestrictReads(t *testing.T) {
-	if kernel.Probe().LandlockABI < 1 {
-		t.Skip("kernel lacks Landlock")
-	}
+	kerneltest.Require(t, kernel.Probe().LandlockABI >= 1, "Landlock")
 	allowed := filepath.Join(t.TempDir(), "allowed.txt")
 	forbidden := filepath.Join(t.TempDir(), "forbidden.txt")
 	for _, p := range []string{allowed, forbidden} {

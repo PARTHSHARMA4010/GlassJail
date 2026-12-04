@@ -7,8 +7,13 @@ Lima VM; editing and git stay on the host.
 ## Requirements
 
 - Go (version in `go.mod` or newer)
-- Linux: kernel 6.8+ with Landlock enabled (`glassjail doctor` checks this)
+- Linux with Landlock enabled and seccomp user-notify available.
+  `glassjail doctor` checks both. Development and CI currently run on Linux 7.0 (Landlock ABI 8).
 - macOS: [Lima](https://lima-vm.io) (`brew install go lima`)
+
+Kernel-dependent tests skip on machines without these features, unless
+`GLASSJAIL_REQUIRE_KERNEL=1` is set (CI and `make test-vm` set it), in which
+case they fail.
 
 ## Common tasks
 
