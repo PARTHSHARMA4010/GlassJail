@@ -83,10 +83,8 @@ func (e Event) String() string {
 	}
 	b.WriteString(quoteArg(path))
 	if len(e.Argv) > 1 {
-		for _, a := range e.Argv[1:] {
-			b.WriteByte(' ')
-			b.WriteString(quoteArg(a))
-		}
+		b.WriteByte(' ')
+		b.WriteString(FormatArgv(e.Argv[1:]))
 	}
 	if e.ArgvTruncated {
 		b.WriteString(" …")
@@ -95,6 +93,15 @@ func (e Event) String() string {
 		fmt.Fprintf(&b, " (%s)", e.Err)
 	}
 	return b.String()
+}
+
+// FormatArgv renders arguments for display, quoting any that need it.
+func FormatArgv(args []string) string {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = quoteArg(a)
+	}
+	return strings.Join(quoted, " ")
 }
 
 // quoteArg quotes s when printing it bare would be ambiguous or unsafe for
