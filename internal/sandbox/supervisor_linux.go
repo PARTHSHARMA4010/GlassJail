@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,11 +31,15 @@ const (
 
 const atFDCWD = -100 // AT_FDCWD
 
+// leftoverGrace is how long processes still running after the command's
+// main process exits get to handle SIGTERM before SIGKILL.
+const leftoverGrace = 2 * time.Second
+
 // Run executes opts.Argv under the supervisor and returns its exit status:
 // the command's own, 128+N if it was killed by signal N, or one of the
 // Exit* codes. Every program executed by the command or its descendants is
-// reported to OnEvent. Run returns once the command's main process exits;
-// descendants still running then can no longer execute programs.
+// reported to OnEvent. When the main process exits, descendants still
+// running are terminated, and Run returns.
 func Run(opts Options) (int, error) {
 	if len(opts.Argv) == 0 {
 		return ExitInternal, errors.New("sandbox: no command")
@@ -43,21 +48,30 @@ func Run(opts Options) (int, error) {
 	if onEvent == nil {
 		onEvent = func(Event) {}
 	}
+	env := opts.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	planJSON, err := json.Marshal(plan{Argv: opts.Argv, Env: env, Walls: opts.Walls})
+	if err != nil {
+		return ExitInternal, fmt.Errorf("sandbox: %w", err)
+	}
+	// Orphaned descendants become our children, so none can outlive the session.
+	if err := sys.SetChildSubreaper(); err != nil {
+		return ExitInternal, fmt.Errorf("sandbox: %w", err)
+	}
 
-	reportR, reportW, err := os.Pipe()
+	pipes, err := newPipes(3)
 	if err != nil {
 		return ExitInternal, fmt.Errorf("sandbox: %w", err)
 	}
-	defer reportR.Close()
-	startR, startW, err := os.Pipe()
-	if err != nil {
-		reportW.Close()
-		return ExitInternal, fmt.Errorf("sandbox: %w", err)
-	}
-	defer startW.Close()
+	defer pipes.closeAll()
+	reportR, reportW := pipes[0][0], pipes[0][1]
+	startR, startW := pipes[1][0], pipes[1][1]
+	planR, planW := pipes[2][0], pipes[2][1]
 
 	cmd := exec.Command("/proc/self/exe")
-	cmd.Args = append([]string{"glassjail", launcherArg}, opts.Argv...)
+	cmd.Args = []string{"glassjail", launcherArg}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if opts.Stdin != nil {
 		cmd.Stdin = opts.Stdin
@@ -68,7 +82,7 @@ func Run(opts Options) (int, error) {
 	if opts.Stderr != nil {
 		cmd.Stderr = opts.Stderr
 	}
-	cmd.ExtraFiles = []*os.File{reportW, startR}
+	cmd.ExtraFiles = []*os.File{reportW, startR, planR} // fdReport, fdStart, fdPlan
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 
 	started, exited := make(chan error, 1), make(chan error, 1)
@@ -86,15 +100,30 @@ func Run(opts Options) (int, error) {
 	err = <-started
 	reportW.Close()
 	startR.Close()
+	planR.Close()
 	if err != nil {
 		return ExitInternal, fmt.Errorf("sandbox: start launcher: %w", err)
 	}
 	defer forwardSignals(cmd.Process)()
 
+	// cmd.Wait also waits for output pipes to close, which leftovers can
+	// hold open, so detect the main process's exit separately.
+	mainExited := make(chan struct{})
+	go func() {
+		sys.WaitExited(cmd.Process.Pid)
+		close(mainExited)
+	}()
+
 	abort := func(err error) (int, error) {
 		cmd.Process.Kill()
 		<-exited
 		return ExitInternal, fmt.Errorf("sandbox: %w", err)
+	}
+
+	_, err = planW.Write(planJSON)
+	planW.Close()
+	if err != nil {
+		return abort(fmt.Errorf("send plan: %w", err))
 	}
 
 	line, err := bufio.NewReader(reportR).ReadString('\n')
@@ -132,6 +161,8 @@ func Run(opts Options) (int, error) {
 	}
 	startW.Close()
 
+	<-mainExited
+	endLeftovers(leftoverGrace, cmd.Process.Pid) // still serving: leftovers may exec while exiting
 	waitErr := <-exited
 	l.Stop()
 	if err := <-served; err != nil {

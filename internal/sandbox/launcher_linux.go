@@ -3,12 +3,15 @@
 package sandbox
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/seccomp"
@@ -22,7 +25,15 @@ const launcherArg = "__glassjail-launch"
 const (
 	fdReport = 3 // the launcher writes its listener descriptor number here
 	fdStart  = 4 // the supervisor writes one byte here once it is serving
+	fdPlan   = 5 // the supervisor writes the launch plan here, then closes it
 )
+
+// plan is everything the launcher needs, sent by the supervisor as JSON.
+type plan struct {
+	Argv  []string `json:"argv"`
+	Env   []string `json:"env"`
+	Walls *Walls   `json:"walls,omitempty"`
+}
 
 // MaybeLaunch must be the first call in main, and in TestMain of packages
 // that call Run. In a launcher process it applies the sandbox and executes
@@ -31,10 +42,10 @@ func MaybeLaunch() {
 	if len(os.Args) < 2 || os.Args[1] != launcherArg {
 		return
 	}
-	os.Exit(launch(os.Args[2:]))
+	os.Exit(launch())
 }
 
-func launch(argv []string) int {
+func launch() int {
 	// Restrictions apply per thread, so stay on one thread until exec.
 	runtime.LockOSThread()
 
@@ -42,16 +53,35 @@ func launch(argv []string) int {
 		fmt.Fprintf(os.Stderr, "glassjail: "+format+"\n", args...)
 		return code
 	}
-	if len(argv) == 0 {
+
+	var p plan
+	planFile := os.NewFile(fdPlan, "plan")
+	data, err := io.ReadAll(planFile)
+	planFile.Close()
+	if err == nil {
+		err = json.Unmarshal(data, &p)
+	}
+	if err != nil {
+		return fail(ExitInternal, "launcher: read plan: %v", err)
+	}
+	if len(p.Argv) == 0 {
 		return fail(ExitInternal, "launcher: no command")
 	}
 
-	path, err := exec.LookPath(argv[0])
+	// Find the command the way it will see the world: with its own PATH.
+	os.Setenv("PATH", envValue(p.Env, "PATH"))
+	path, err := exec.LookPath(p.Argv[0])
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-			return fail(ExitNotFound, "%s: command not found", argv[0])
+			return fail(ExitNotFound, "%s: command not found", p.Argv[0])
 		}
 		return fail(ExitNotExecutable, "%v", err)
+	}
+
+	if p.Walls != nil {
+		if err := applyWalls(p.Walls); err != nil {
+			return fail(ExitInternal, "walls: %v", err)
+		}
 	}
 
 	prog, err := seccomp.Build(execFilter())
@@ -59,6 +89,10 @@ func launch(argv []string) int {
 		return fail(ExitInternal, "%v", err)
 	}
 	listener, err := seccomp.Install(prog)
+	if errors.Is(err, syscall.EBUSY) {
+		return fail(ExitInternal, "this process is already supervised by GlassJail or another seccomp-notify sandbox; "+
+			"the kernel allows only one per process tree")
+	}
 	if err != nil {
 		return fail(ExitInternal, "%v", err)
 	}
@@ -73,12 +107,29 @@ func launch(argv []string) int {
 	}
 	start.Close()
 
-	// The listener is close-on-exec, so the command never holds it.
-	err = syscall.Exec(path, argv, os.Environ())
-	if errors.Is(err, syscall.ENOENT) {
-		return fail(ExitNotFound, "%s: %v", argv[0], err)
+	// Only stdin, stdout, and stderr may reach the command.
+	if err := sys.CloseOnExecFrom(3); err != nil {
+		return fail(ExitInternal, "%v", err)
 	}
-	return fail(ExitNotExecutable, "%s: %v", argv[0], err)
+	err = syscall.Exec(path, p.Argv, p.Env)
+	switch {
+	case errors.Is(err, syscall.ENOENT):
+		return fail(ExitNotFound, "%s: %v", p.Argv[0], err)
+	case errors.Is(err, syscall.EACCES) && p.Walls != nil:
+		return fail(ExitNotExecutable, "%s: permission denied (is it in the policy's execute list?)", p.Argv[0])
+	default:
+		return fail(ExitNotExecutable, "%s: %v", p.Argv[0], err)
+	}
+}
+
+// envValue returns the value of name in env (KEY=VALUE entries), or "".
+func envValue(env []string, name string) string {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 func execFilter() seccomp.FilterSpec {

@@ -25,10 +25,37 @@ const KindExec = "exec"
 // Options configures Run.
 type Options struct {
 	Argv    []string    // command and arguments
+	Env     []string    // the command's environment; nil means the supervisor's own
+	Walls   *Walls      // confinement; nil observes without confining
 	Stdin   io.Reader   // defaults to os.Stdin
 	Stdout  io.Writer   // defaults to os.Stdout
 	Stderr  io.Writer   // defaults to os.Stderr
 	OnEvent func(Event) // called sequentially for each event; may be nil
+}
+
+// Access is a set of permissions on a path and everything beneath it.
+type Access uint8
+
+const (
+	AccessRead    Access = 1 << iota // read files and list directories
+	AccessWrite                      // create, modify, rename, and delete; implies read
+	AccessExecute                    // run programs; implies read
+	AccessDevice                     // read, write, and ioctl on device files
+)
+
+// PathRule grants Access to Path.
+type PathRule struct {
+	Path   string `json:"path"`
+	Access Access `json:"access"`
+}
+
+// Walls is the kernel-enforced confinement applied before the command
+// starts. Standard devices (/dev/null, terminals, ...) are always allowed.
+type Walls struct {
+	Paths           []PathRule `json:"paths"`
+	RestrictNetwork bool       `json:"restrict_network,omitempty"` // TCP limited to Connect/Bind
+	Connect         []uint16   `json:"connect,omitempty"`
+	Bind            []uint16   `json:"bind,omitempty"`
 }
 
 // Event is one observed action of a sandboxed process.

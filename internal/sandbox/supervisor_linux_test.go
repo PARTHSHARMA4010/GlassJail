@@ -17,6 +17,9 @@ import (
 
 func TestMain(m *testing.M) {
 	MaybeLaunch()
+	if spec := os.Getenv(helperEnv); spec != "" {
+		os.Exit(runHelper(spec)) // this process is a sandboxed test helper
+	}
 	os.Exit(m.Run())
 }
 
@@ -29,6 +32,11 @@ type runResult struct {
 
 func run(t *testing.T, argv ...string) runResult {
 	t.Helper()
+	return runWith(t, Options{Argv: argv})
+}
+
+func runWith(t *testing.T, opts Options) runResult {
+	t.Helper()
 	kerneltest.Require(t, kernel.Probe().SeccompNotif, "seccomp user-notify")
 
 	var (
@@ -36,19 +44,16 @@ func run(t *testing.T, argv ...string) runResult {
 		events         []Event
 		stdout, stderr bytes.Buffer
 	)
-	code, err := Run(Options{
-		Argv:   argv,
-		Stdin:  strings.NewReader(""),
-		Stdout: &stdout,
-		Stderr: &stderr,
-		OnEvent: func(e Event) {
-			mu.Lock()
-			defer mu.Unlock()
-			events = append(events, e)
-		},
-	})
+	opts.Stdin = strings.NewReader("")
+	opts.Stdout, opts.Stderr = &stdout, &stderr
+	opts.OnEvent = func(e Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	}
+	code, err := Run(opts)
 	if err != nil {
-		t.Fatalf("Run(%q): %v\nstderr: %s", argv, err, stderr.String())
+		t.Fatalf("Run(%q): %v\nstderr: %s", opts.Argv, err, stderr.String())
 	}
 	return runResult{code, events, stdout.String(), stderr.String()}
 }
