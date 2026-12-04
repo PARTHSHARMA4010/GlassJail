@@ -1,0 +1,212 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/policy"
+)
+
+const policyUsage = `Usage:
+  glassjail policy init  [-project dir]    write the built-in policy to <dir>/` + policy.FileName + ` and trust it
+  glassjail policy trust [file]            approve a policy file's current content (default: ./` + policy.FileName + `)
+  glassjail policy forget [file]           withdraw approval, e.g. after deleting a policy on purpose
+  glassjail policy show  [-policy file] [-project dir]
+                                           show what a policy allows on this machine
+`
+
+func policyCmd(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, policyUsage)
+		return 2
+	}
+	switch args[0] {
+	case "init":
+		return policyInit(args[1:])
+	case "trust":
+		return policyTrust(args[1:])
+	case "forget":
+		return policyForget(args[1:])
+	case "show":
+		return policyShow(os.Stdout, args[1:])
+	case "-h", "--help", "help":
+		fmt.Print(policyUsage)
+		return 0
+	default:
+		errorf("unknown policy command %q\n\n%s", args[0], policyUsage)
+		return 2
+	}
+}
+
+func policyInit(args []string) int {
+	fs := flag.NewFlagSet("policy init", flag.ContinueOnError)
+	project := fs.String("project", ".", "project `directory`")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	path := filepath.Join(*project, policy.FileName)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	_, err = f.Write(policy.DefaultJSON())
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	if code := trustFile(path); code != 0 {
+		return code
+	}
+	fmt.Printf("Edit %s to fit your project; after every edit, approve it with 'glassjail policy trust'.\n", path)
+	return 0
+}
+
+func policyTrust(args []string) int {
+	path := policy.FileName
+	switch len(args) {
+	case 0:
+	case 1:
+		path = args[0]
+	default:
+		fmt.Fprint(os.Stderr, policyUsage)
+		return 2
+	}
+	return trustFile(path)
+}
+
+func policyForget(args []string) int {
+	path := policy.FileName
+	switch len(args) {
+	case 0:
+	case 1:
+		path = args[0]
+	default:
+		fmt.Fprint(os.Stderr, policyUsage)
+		return 2
+	}
+	abs, err := policy.Canonical(path)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	store, err := policy.DefaultTrustStore()
+	if err == nil {
+		err = store.Forget(abs)
+	}
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	fmt.Printf("Forgot %s\n", abs)
+	return 0
+}
+
+func trustFile(path string) int {
+	abs, err := policy.Canonical(path)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	if _, err := policy.Parse(data); err != nil {
+		errorf("%s: %v", abs, err)
+		return 1
+	}
+	store, err := policy.DefaultTrustStore()
+	if err == nil {
+		err = store.Trust(abs, data)
+	}
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	fmt.Printf("Trusted %s (%s)\n", abs, policy.Digest(data)[:19])
+	return 0
+}
+
+// policyShow prints the resolved policy. Unlike run, it also shows
+// untrusted policies, since reviewing them is the point.
+func policyShow(w io.Writer, args []string) int {
+	flags := flag.NewFlagSet("policy show", flag.ContinueOnError)
+	policyFile := flags.String("policy", "", "policy `file` (default: the project's "+policy.FileName+", else the built-in policy)")
+	project := flags.String("project", ".", "project `directory`")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	proj, err := filepath.Abs(*project)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	store, err := policy.DefaultTrustStore()
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+
+	pol, src, trust, err := readForShow(*policyFile, proj, store)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	s, err := resolveSetup(pol, src, proj, store)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+
+	fmt.Fprintf(w, "Policy    %s%s\n", src, trust)
+	fmt.Fprintf(w, "Project   %s\n\nFilesystem (each path includes everything beneath it)\n", proj)
+	for _, r := range s.walls.Paths {
+		note := ""
+		if _, err := os.Stat(r.Path); errors.Is(err, fs.ErrNotExist) {
+			note = "  (missing: skipped)"
+		}
+		fmt.Fprintf(w, "  %-22s %s%s\n", accessLabel(r.Access), r.Path, note)
+	}
+	fmt.Fprintf(w, "  %-22s standard devices (/dev/null, /dev/tty, /dev/pts, ...)\n", "device access")
+	fmt.Fprintln(w, "  Everything else is denied.")
+
+	if s.walls.RestrictNetwork {
+		fmt.Fprintf(w, "\nNetwork   TCP connect only to ports %v; bind only to ports %v\n", s.walls.Connect, s.walls.Bind)
+	} else {
+		fmt.Fprintln(w, "\nNetwork   unrestricted (add a \"network\" section to allow-list TCP ports)")
+	}
+	fmt.Fprintf(w, "Env       %d variable patterns pass through; all others are removed; GLASSJAIL=1 is set\n", len(s.resolved.EnvPass))
+	fmt.Fprintln(w, "\nKernel support on this machine")
+	printProtections(w, kernel.Probe(), "  ")
+	return 0
+}
+
+func readForShow(explicit, project string, store *policy.TrustStore) (*policy.Policy, policy.Source, string, error) {
+	pol, src, err := policy.Load(explicit, project, store)
+	var u *policy.UntrustedError
+	switch {
+	case err == nil && src.Path == "":
+		return pol, src, "", nil
+	case err == nil:
+		return pol, src, " (trusted)", nil
+	case errors.As(err, &u):
+		pol, perr := policy.Parse(src.Data)
+		if perr != nil {
+			return nil, src, "", perr
+		}
+		return pol, src, " (NOT trusted: approve with 'glassjail policy trust')", nil
+	default:
+		return nil, src, "", err
+	}
+}
