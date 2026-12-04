@@ -4,6 +4,7 @@ package seccomp
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -84,11 +85,12 @@ func Install(prog []Instruction) (int, error) {
 
 // Listener receives and answers paused system calls.
 type Listener struct {
-	fd int
+	fd           int
+	wakeR, wakeW int // Stop writes here to end Serve
 }
 
-// NewListener wraps a listener descriptor. It refuses kernels whose
-// notification structs are larger than ours, because receiving into a
+// NewListener takes ownership of a listener descriptor. It refuses kernels
+// whose notification structs are larger than ours, because receiving into a
 // smaller buffer would corrupt memory.
 func NewListener(fd int) (*Listener, error) {
 	var s notifSizes
@@ -100,11 +102,26 @@ func NewListener(fd int) (*Listener, error) {
 		uintptr(s.Data) > unsafe.Sizeof(Data{}) {
 		return nil, fmt.Errorf("seccomp: kernel notification structs (%d/%d/%d bytes) are newer than supported", s.Notif, s.Resp, s.Data)
 	}
-	return &Listener{fd: fd}, nil
+	var p [2]int
+	if err := syscall.Pipe2(p[:], syscall.O_CLOEXEC|syscall.O_NONBLOCK); err != nil {
+		return nil, fmt.Errorf("seccomp: wake pipe: %w", err)
+	}
+	return &Listener{fd: fd, wakeR: p[0], wakeW: p[1]}, nil
 }
 
-// Close releases the listener. Calls still paused fail with ENOSYS.
-func (l *Listener) Close() error { return syscall.Close(l.fd) }
+// Close releases the listener. Calls still paused, and any intercepted call
+// made afterwards, fail with ENOSYS: the sandbox fails closed.
+func (l *Listener) Close() error {
+	syscall.Close(l.wakeR)
+	syscall.Close(l.wakeW)
+	return syscall.Close(l.fd)
+}
+
+// Stop makes a running Serve return. It is safe to call more than once and
+// from any goroutine.
+func (l *Listener) Stop() {
+	syscall.Write(l.wakeW, []byte{0})
+}
 
 func (l *Listener) ioctl(req uintptr, arg unsafe.Pointer) error {
 	for {
@@ -149,32 +166,82 @@ func (l *Listener) Deny(n *Notification, errno syscall.Errno) error {
 	return l.ioctl(ioctlNotifSend, unsafe.Pointer(&r))
 }
 
-// ReadString copies a NUL-terminated string (at most max bytes) from the
-// paused process's memory, re-validating the notification afterwards.
-func (l *Listener) ReadString(n *Notification, addr uint64, max int) (string, error) {
-	if !l.Valid(n) {
-		return "", ErrGone
-	}
+// Memory reads the address space of a paused target. Every read is followed
+// by a validity check, so data from a target that was interrupted or exited
+// (and whose PID may have been reused) is never returned.
+type Memory struct {
+	l *Listener
+	n *Notification
+	f *os.File
+}
+
+// OpenMemory opens n's target memory. Validating after the open, as
+// seccomp_unotify(2) prescribes, proves the descriptor belongs to the target.
+func (l *Listener) OpenMemory(n *Notification) (*Memory, error) {
 	f, err := os.Open(fmt.Sprintf("/proc/%d/mem", n.Pid))
 	if err != nil {
-		return "", fmt.Errorf("open target memory: %w", err)
+		return nil, fmt.Errorf("open target memory: %w", err)
 	}
-	defer f.Close()
+	if !l.Valid(n) {
+		f.Close()
+		return nil, ErrGone
+	}
+	return &Memory{l: l, n: n, f: f}, nil
+}
 
+// Close releases the memory descriptor.
+func (m *Memory) Close() error { return m.f.Close() }
+
+func (m *Memory) check() error {
+	if !m.l.Valid(m.n) {
+		return ErrGone
+	}
+	return nil
+}
+
+// ReadString copies a NUL-terminated string of at most max bytes.
+func (m *Memory) ReadString(addr uint64, max int) (string, error) {
+	s, err := m.readString(addr, max)
+	if err != nil {
+		return "", err
+	}
+	return s, m.check()
+}
+
+// ReadStrings copies a NULL-terminated array of string pointers (such as
+// execve's argv), reading at most maxCount strings of at most maxLen bytes.
+// truncated reports whether the array had more than maxCount entries.
+func (m *Memory) ReadStrings(addr uint64, maxCount, maxLen int) (strs []string, truncated bool, err error) {
+	var word [8]byte
+	for i := 0; ; i++ {
+		if i == maxCount {
+			return strs, true, m.check()
+		}
+		if err := m.readFull(word[:], addr+uint64(8*i)); err != nil {
+			return nil, false, err
+		}
+		p := binary.NativeEndian.Uint64(word[:])
+		if p == 0 {
+			return strs, false, m.check()
+		}
+		s, err := m.readString(p, maxLen)
+		if err != nil {
+			return nil, false, err
+		}
+		strs = append(strs, s)
+	}
+}
+
+func (m *Memory) readString(addr uint64, max int) (string, error) {
 	page := uint64(os.Getpagesize())
 	var out []byte
 	for len(out) < max {
 		at := addr + uint64(len(out))
 		// Read at most to the end of the current page: the next may be unmapped.
-		chunk := min(int(page-at%page), max-len(out))
-		buf := make([]byte, chunk)
-		k, err := f.ReadAt(buf, int64(at))
+		buf := make([]byte, min(int(page-at%page), max-len(out)))
+		k, err := m.f.ReadAt(buf, int64(at))
 		if i := bytes.IndexByte(buf[:k], 0); i >= 0 {
-			out = append(out, buf[:i]...)
-			if !l.Valid(n) {
-				return "", ErrGone
-			}
-			return string(out), nil
+			return string(append(out, buf[:i]...)), nil
 		}
 		out = append(out, buf[:k]...)
 		if err != nil {
@@ -184,14 +251,29 @@ func (l *Listener) ReadString(n *Notification, addr uint64, max int) (string, er
 	return "", fmt.Errorf("string exceeds %d bytes", max)
 }
 
+// readFull reads len(buf) bytes at addr, splitting reads at page boundaries.
+func (m *Memory) readFull(buf []byte, addr uint64) error {
+	page := uint64(os.Getpagesize())
+	for off := 0; off < len(buf); {
+		at := addr + uint64(off)
+		end := off + min(int(page-at%page), len(buf)-off)
+		k, err := m.f.ReadAt(buf[off:end], int64(at))
+		off += k
+		if err != nil {
+			return fmt.Errorf("read target memory: %w", err)
+		}
+	}
+	return nil
+}
+
 // Verdict is the supervisor's decision for one paused call.
 type Verdict struct {
 	Allow bool
 	Errno syscall.Errno // returned to the caller when Allow is false; default EPERM
 }
 
-// Serve answers notifications with decide until every process using the
-// filter has exited and been reaped.
+// Serve answers notifications with decide until Stop is called or every
+// process using the filter has exited and been reaped.
 func (l *Listener) Serve(decide func(*Notification) Verdict) error {
 	epfd, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 	if err != nil {
@@ -199,22 +281,35 @@ func (l *Listener) Serve(decide func(*Notification) Verdict) error {
 	}
 	defer syscall.Close(epfd)
 
-	ev := syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: int32(l.fd)}
-	if err := syscall.EpollCtl(epfd, syscall.EPOLL_CTL_ADD, l.fd, &ev); err != nil {
-		return fmt.Errorf("epoll_ctl: %w", err)
+	for _, fd := range []int{l.fd, l.wakeR} {
+		ev := syscall.EpollEvent{Events: syscall.EPOLLIN, Fd: int32(fd)}
+		if err := syscall.EpollCtl(epfd, syscall.EPOLL_CTL_ADD, fd, &ev); err != nil {
+			return fmt.Errorf("epoll_ctl: %w", err)
+		}
 	}
 
-	events := make([]syscall.EpollEvent, 1)
+	events := make([]syscall.EpollEvent, 2)
 	for {
 		k, err := syscall.EpollWait(epfd, events, -1)
-		if errors.Is(err, syscall.EINTR) || k == 0 {
+		if errors.Is(err, syscall.EINTR) {
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("epoll_wait: %w", err)
 		}
-		if events[0].Events&syscall.EPOLLIN == 0 {
-			return nil // EPOLLHUP: no sandboxed process is left
+		ready := false
+		for _, ev := range events[:k] {
+			switch {
+			case int(ev.Fd) == l.wakeR:
+				return nil
+			case ev.Events&syscall.EPOLLIN != 0:
+				ready = true
+			default:
+				return nil // EPOLLHUP: no sandboxed process is left
+			}
+		}
+		if !ready {
+			continue
 		}
 
 		n, err := l.Receive()

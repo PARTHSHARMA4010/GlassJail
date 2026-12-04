@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/kerneltest"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sys"
 )
 
@@ -71,9 +72,7 @@ func execChild() {
 }
 
 func TestNotifyExec(t *testing.T) {
-	if !kernel.Probe().SeccompNotif {
-		t.Skip("kernel lacks seccomp user-notify")
-	}
+	kerneltest.Require(t, kernel.Probe().SeccompNotif, "seccomp user-notify")
 	for _, allow := range []bool{true, false} {
 		t.Run(fmt.Sprintf("allow=%v", allow), func(t *testing.T) {
 			paths, exitCode := runExecChild(t, allow)
@@ -134,9 +133,19 @@ func runExecChild(t *testing.T, allow bool) (paths []string, exitCode int) {
 	served := make(chan error, 1)
 	go func() {
 		served <- l.Serve(func(n *Notification) Verdict {
-			path, err := l.ReadString(n, n.Data.Args[0], 4096)
+			mem, err := l.OpenMemory(n)
+			if err != nil {
+				t.Errorf("open target memory: %v", err)
+				return Verdict{Allow: allow}
+			}
+			defer mem.Close()
+			path, err := mem.ReadString(n.Data.Args[0], 4096)
 			if err != nil {
 				t.Errorf("read exec path: %v", err)
+			}
+			argv, truncated, err := mem.ReadStrings(n.Data.Args[1], 16, 4096)
+			if err != nil || truncated || len(argv) != 1 || argv[0] != "true" {
+				t.Errorf("exec argv = %q (truncated=%v, err=%v), want [true]", argv, truncated, err)
 			}
 			paths = append(paths, path)
 			return Verdict{Allow: allow}
