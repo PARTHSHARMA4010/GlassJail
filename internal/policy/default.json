@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "filesystem": {
+    "read": [
+      "/etc",
+      "/proc",
+      "/sys",
+      "~/.gitconfig",
+      "~/.config/git",
+      "~/.config/go"
+    ],
+    "write": [
+      ".",
+      "/tmp",
+      "/var/tmp",
+      "/dev/shm",
+      "~/.cache",
+      "~/go",
+      "~/.npm",
+      "~/.cargo"
+    ],
+    "execute": [
+      ".",
+      "/usr",
+      "/bin",
+      "/sbin",
+      "/lib",
+      "/lib64",
+      "/opt",
+      "/tmp",
+      "~/.local",
+      "~/.rustup"
+    ]
+  },
+  "env": {
+    "pass": [
+      "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "TMPDIR",
+      "TERM", "COLORTERM", "LANG", "LANGUAGE", "LC_*", "TZ",
+      "EDITOR", "VISUAL", "PAGER",
+      "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+      "GOPATH", "GOROOT", "GOCACHE", "GOMODCACHE", "GOFLAGS", "GOPROXY",
+      "GOPRIVATE", "GONOSUMDB", "GOTOOLCHAIN", "CGO_ENABLED",
+      "NODE_ENV", "NODE_OPTIONS", "NODE_PATH",
+      "VIRTUAL_ENV", "PYTHONPATH",
+      "CARGO_HOME", "RUSTUP_HOME"
+    ]
+  }
+}
