@@ -7,6 +7,7 @@ package sys
 import (
 	"fmt"
 	"syscall"
+	"unsafe"
 )
 
 // System calls added after the unified syscall table share one number on
@@ -19,7 +20,54 @@ const (
 	SysLandlockRestrictSelf  = 446
 )
 
-const prSetNoNewPrivs = 38 // PR_SET_NO_NEW_PRIVS
+const (
+	SysCloseRange = 436
+
+	prSetChildSubreaper = 36     // PR_SET_CHILD_SUBREAPER
+	prSetNoNewPrivs     = 38     // PR_SET_NO_NEW_PRIVS
+	closeRangeCloexec   = 1 << 2 // CLOSE_RANGE_CLOEXEC
+)
+
+// SetChildSubreaper makes orphaned descendants of this process become its
+// children instead of init's, so it can find and reap them.
+func SetChildSubreaper() error {
+	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, prSetChildSubreaper, 1, 0, 0, 0, 0); errno != 0 {
+		return fmt.Errorf("prctl(PR_SET_CHILD_SUBREAPER): %w", errno)
+	}
+	return nil
+}
+
+const (
+	pPID    = 1          // P_PID
+	wExited = 4          // WEXITED
+	wNoWait = 0x01000000 // WNOWAIT
+)
+
+// WaitExited blocks until child process pid has exited, without reaping it,
+// so a later wait still collects its status. It returns ECHILD if the child
+// was already reaped.
+func WaitExited(pid int) error {
+	var info [128]byte // siginfo_t
+	for {
+		_, _, errno := syscall.Syscall6(SysWaitid, pPID, uintptr(pid), uintptr(unsafe.Pointer(&info[0])), wExited|wNoWait, 0, 0)
+		if errno == syscall.EINTR {
+			continue
+		}
+		if errno != 0 {
+			return errno
+		}
+		return nil
+	}
+}
+
+// CloseOnExecFrom marks every descriptor numbered first or higher
+// close-on-exec (close_range, Linux 5.11+).
+func CloseOnExecFrom(first int) error {
+	if _, _, errno := syscall.Syscall(SysCloseRange, uintptr(first), uintptr(^uint32(0)), closeRangeCloexec); errno != 0 {
+		return fmt.Errorf("close_range: %w", errno)
+	}
+	return nil
+}
 
 // SetNoNewPrivs makes the calling thread, and every program it executes,
 // unable to gain privileges (setuid binaries, file capabilities).
