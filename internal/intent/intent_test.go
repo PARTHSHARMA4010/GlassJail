@@ -243,3 +243,59 @@ func TestCloseWaitsForServe(t *testing.T) {
 		t.Fatal("Close did not return after Serve finished")
 	}
 }
+
+// Send returns only once the announcement has been applied. Without that
+// promise, a program the agent starts immediately afterwards could be
+// recorded before the call was open, and counted as activity during no
+// call at all — which is the one number this whole feature exists to
+// produce.
+func TestSendWaitsUntilTheCallIsOpen(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "gj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	l, err := Listen(dir, "ack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	tracker := NewTracker()
+	// A slow recorder, so that returning early would be visible.
+	go l.Serve(tracker, func(Event) { time.Sleep(200 * time.Millisecond) })
+
+	start := time.Now()
+	if err := Send(l.Path(), Announcement{Phase: PhaseStart, Tool: "Read", Detail: "main.go"}); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took < 150*time.Millisecond {
+		t.Errorf("Send returned after %v, before the announcement could have been applied", took)
+	}
+	if call := tracker.Current(); call == nil || call.Tool != "Read" {
+		t.Errorf("current call = %+v, want the one just announced", call)
+	}
+}
+
+// An announcement nobody is listening to must not hold the agent up for
+// long, and must not fail it either: the session may have ended.
+func TestSendDoesNotWaitForeverWithoutAListener(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "gj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	l, err := Listen(dir, "noserve") // created, never served
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	start := time.Now()
+	if err := Send(l.Path(), Announcement{Phase: PhaseStart, Tool: "Read"}); err != nil {
+		t.Errorf("Send = %v, want it to treat an unanswered announcement as sent", err)
+	}
+	if took := time.Since(start); took > 2*ackTimeout {
+		t.Errorf("Send waited %v for an answer that was never coming", took)
+	}
+}

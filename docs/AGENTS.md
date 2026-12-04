@@ -96,7 +96,12 @@ Calls that nest get an `-id` to pair a start with its end
 
 Run inside a session, those find their way to GlassJail on their own: the
 session puts the address in `GLASSJAIL_TOOL_SOCKET`. Every action recorded
-while a call is open is labelled with it. The report then reads:
+while a call is open is labelled with it.
+
+`tool-call start` returns only once the session has the call open, so the
+first thing the agent does next is already inside it. If the session does
+not answer within two seconds the command returns anyway: an announcement
+is never worth holding an agent up for. The report then reads:
 
 ```
 Tool calls 2 announced, 9 actions during none of them
