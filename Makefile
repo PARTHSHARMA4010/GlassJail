@@ -1,0 +1,38 @@
+VM      ?= glassjail
+REPO    := $(CURDIR)
+LIMA    := limactl
+IN_VM   := $(LIMA) shell --workdir $(REPO) $(VM)
+
+.PHONY: build build-linux test test-vm vet vm vm-shell vm-stop vm-delete
+
+build:
+	go build -o bin/glassjail ./cmd/glassjail
+
+build-linux:
+	GOOS=linux CGO_ENABLED=0 go build -o bin/glassjail-linux ./cmd/glassjail
+
+test:
+	go test ./...
+
+vet:
+	go vet ./...
+
+test-vm:
+	$(IN_VM) go test -race ./...
+
+vm:
+	@if $(LIMA) list -q 2>/dev/null | grep -qx '$(VM)'; then \
+		$(LIMA) start $(VM); \
+	else \
+		$(LIMA) start --tty=false --name=$(VM) \
+			--set '.mounts=[{"location":"$(REPO)","writable":true}]' dev/lima.yaml; \
+	fi
+
+vm-shell:
+	$(IN_VM)
+
+vm-stop:
+	$(LIMA) stop $(VM)
+
+vm-delete:
+	$(LIMA) delete --force $(VM)

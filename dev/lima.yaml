@@ -1,0 +1,20 @@
+# GlassJail development VM.
+# GlassJail depends on Linux kernel features (Landlock, seccomp user-notify),
+# so macOS hosts develop and test inside this VM. `make vm` creates it and
+# mounts the checkout at the same absolute path inside the guest.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/ubuntu-26.04
+vmType: vz
+cpus: 4
+memory: 6GiB
+disk: 30GiB
+mounts: []
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends build-essential ca-certificates curl git golang-go strace
