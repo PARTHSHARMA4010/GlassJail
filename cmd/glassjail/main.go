@@ -16,7 +16,10 @@ const usage = `glassjail: see and control everything your AI coding agent does
 Usage:
   glassjail run [flags] -- command [args...]
                        run a command inside the walls and report every program it executes
-  glassjail policy init|trust|show
+  glassjail sessions   list recorded sessions
+  glassjail report [session]
+                       summarize what a session did (default: the last one)
+  glassjail policy init|trust|forget|show
                        create, approve, or inspect a project's policy
   glassjail doctor     report which sandbox protections this kernel supports
   glassjail version    print the version
@@ -34,6 +37,10 @@ func main() {
 	switch os.Args[1] {
 	case "run":
 		os.Exit(runCmd(os.Args[2:]))
+	case "sessions":
+		os.Exit(sessionsCmd(os.Stdout, os.Args[2:]))
+	case "report":
+		os.Exit(reportCmd(os.Stdout, os.Args[2:]))
 	case "policy":
 		os.Exit(policyCmd(os.Args[2:]))
 	case "doctor":

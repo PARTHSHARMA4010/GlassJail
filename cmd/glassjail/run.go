@@ -10,6 +10,7 @@ import (
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/policy"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
 )
 
@@ -18,6 +19,7 @@ func runCmd(args []string) int {
 	policyFile := fs.String("policy", "", "policy `file` (default: the project's "+policy.FileName+", else the built-in policy)")
 	project := fs.String("project", ".", "project `directory`; relative policy paths are resolved here")
 	noWalls := fs.Bool("no-walls", false, "observe only: report activity without confining the command")
+	noRecord := fs.Bool("no-record", false, "do not record the session")
 	out := fs.String("o", "", "also write events as JSON Lines to `file`")
 	quiet := fs.Bool("q", false, "do not print GlassJail's own messages and events")
 	fs.Usage = func() {
@@ -41,6 +43,15 @@ func runCmd(args []string) int {
 		}
 	}
 
+	g, trust, sessions, err := defaultGuarded()
+	if err != nil {
+		errorf("%v", err)
+		return sandbox.ExitInternal
+	}
+	features := kernel.Probe()
+	cwd, _ := os.Getwd()
+	sess := record.Session{Version: version, Argv: argv, Dir: cwd, Kernel: features.Release}
+
 	opts := sandbox.Options{Argv: argv}
 	if *noWalls {
 		if *policyFile != "" {
@@ -54,23 +65,30 @@ func runCmd(args []string) int {
 			errorf("%v", err)
 			return sandbox.ExitInternal
 		}
-		store, err := policy.DefaultTrustStore()
-		if err != nil {
-			errorf("%v", err)
-			return sandbox.ExitInternal
-		}
-		s, err := loadSetup(*policyFile, proj, store)
+		s, err := loadSetup(*policyFile, proj, trust, g)
 		if err != nil {
 			errorf("%v", err)
 			explainPolicyError(err)
 			return sandbox.ExitInternal
 		}
+		for _, w := range s.warnings {
+			errorf("warning: %s", w) // shown even with -q
+		}
 		opts.Walls, opts.Env = s.walls, s.env
+		sess.Walls, sess.Policy, sess.PolicyDigest = true, s.source.String(), policy.Digest(s.source.Data)
+		sess.LandlockABI = features.LandlockABI
 		network := "unrestricted"
 		if s.walls.RestrictNetwork {
 			network = fmt.Sprintf("TCP connect %v, bind %v", s.walls.Connect, s.walls.Bind)
 		}
-		say("walls on: %s policy · Landlock ABI %d · network %s", s.source, kernel.Probe().LandlockABI, network)
+		say("walls on: %s policy · Landlock ABI %d · network %s", s.source, features.LandlockABI, network)
+	}
+
+	var rec *record.Recorder
+	if !*noRecord {
+		if rec, err = sessions.Start(sess); err != nil {
+			errorf("warning: this session will not be recorded: %v", err)
+		}
 	}
 
 	var enc *json.Encoder
@@ -87,6 +105,11 @@ func runCmd(args []string) int {
 	}
 
 	opts.OnEvent = func(e sandbox.Event) {
+		if rec != nil {
+			if err := rec.Record(e); err != nil {
+				errorf("record event: %v", err)
+			}
+		}
 		if enc != nil {
 			if err := enc.Encode(e); err != nil {
 				errorf("write event: %v", err)
@@ -99,6 +122,14 @@ func runCmd(args []string) int {
 	code, err := sandbox.Run(opts)
 	if err != nil {
 		errorf("%v", err)
+	}
+	if rec != nil {
+		final, err := rec.Finish(code)
+		if err != nil {
+			errorf("finish recording: %v", err)
+		} else {
+			say("session %s recorded (%d events): glassjail report %s", final.ID, final.Events, final.ID)
+		}
 	}
 	return code
 }

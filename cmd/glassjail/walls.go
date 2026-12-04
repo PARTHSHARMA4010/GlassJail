@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/policy"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
 )
 
@@ -17,18 +18,38 @@ type setup struct {
 	resolved *policy.Resolved
 	walls    *sandbox.Walls
 	env      []string
+	warnings []string
+}
+
+// guarded lists GlassJail's own state, which a policy must not expose to
+// the command it confines.
+type guarded struct {
+	trustDir    string // write access would let the command approve its own policy
+	sessionsDir string // write access would let the command rewrite its own record
+}
+
+func defaultGuarded() (guarded, *policy.TrustStore, *record.Store, error) {
+	trust, err := policy.DefaultTrustStore()
+	if err != nil {
+		return guarded{}, nil, nil, err
+	}
+	sessions, err := record.DefaultStore()
+	if err != nil {
+		return guarded{}, nil, nil, err
+	}
+	return guarded{trustDir: trust.Dir(), sessionsDir: sessions.Dir}, trust, sessions, nil
 }
 
 // loadSetup selects, verifies, and resolves the policy for project.
-func loadSetup(explicit, project string, store *policy.TrustStore) (*setup, error) {
-	pol, src, err := policy.Load(explicit, project, store)
+func loadSetup(explicit, project string, trust *policy.TrustStore, g guarded) (*setup, error) {
+	pol, src, err := policy.Load(explicit, project, trust)
 	if err != nil {
 		return nil, err
 	}
-	return resolveSetup(pol, src, project, store)
+	return resolveSetup(pol, src, project, g)
 }
 
-func resolveSetup(pol *policy.Policy, src policy.Source, project string, store *policy.TrustStore) (*setup, error) {
+func resolveSetup(pol *policy.Policy, src policy.Source, project string, g guarded) (*setup, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -37,14 +58,27 @@ func resolveSetup(pol *policy.Policy, src policy.Source, project string, store *
 	if err != nil {
 		return nil, err
 	}
-	if w, ok := res.WriteCovers(store.Dir()); ok {
+	refuse := func(path, what, risk string) error {
 		hint := ""
-		if w == project {
+		if path == project {
 			hint = " (that is the project directory itself: run GlassJail from a project directory, not a parent like your home)"
 		}
-		return nil, fmt.Errorf("policy %s grants write access to %s%s, which contains GlassJail's list of trusted policies; "+
-			"a sandboxed command could approve its own policy changes", src, w, hint)
+		return fmt.Errorf("policy %s grants write access to %s%s, which contains %s; a sandboxed command could %s",
+			src, path, hint, what, risk)
 	}
+	if w, ok := res.WriteCovers(g.trustDir); ok {
+		return nil, refuse(w, "GlassJail's list of trusted policies", "approve its own policy changes")
+	}
+	if w, ok := res.WriteCovers(g.sessionsDir); ok {
+		return nil, refuse(w, "GlassJail's session recordings", "rewrite the record of what it did")
+	}
+
+	var warnings []string
+	if p, ok := res.AnyCovers(g.sessionsDir); ok {
+		warnings = append(warnings, fmt.Sprintf("the policy lets the command read GlassJail's session recordings through %s; "+
+			"they contain past command lines, which may include secrets", p))
+	}
+
 	set := maps.Clone(res.EnvSet)
 	if set == nil {
 		set = map[string]string{}
@@ -55,6 +89,7 @@ func resolveSetup(pol *policy.Policy, src policy.Source, project string, store *
 		resolved: res,
 		walls:    toWalls(res),
 		env:      policy.Environ(os.Environ(), res.EnvPass, set),
+		warnings: warnings,
 	}, nil
 }
 

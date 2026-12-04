@@ -35,27 +35,57 @@ func TestToWallsMergesAccessPerPath(t *testing.T) {
 	}
 }
 
-func TestResolveSetupRefusesWritableTrustStore(t *testing.T) {
+// testGuarded places GlassJail's state under home. Only the locations
+// matter; nothing is created.
+func testGuarded(home string) guarded {
+	return guarded{
+		trustDir:    filepath.Join(home, ".config", "glassjail"),
+		sessionsDir: filepath.Join(home, ".local", "state", "glassjail", "sessions"),
+	}
+}
+
+func setupWith(t *testing.T, policyJSON string) (*setup, error) {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	store := &policy.TrustStore{Path: filepath.Join(home, ".config", "glassjail", "trusted.json")}
-	pol, err := policy.Parse([]byte(`{"version":1,"filesystem":{"write":["~/.config"]}}`))
+	pol, err := policy.Parse([]byte(policyJSON))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = resolveSetup(pol, policy.Source{Path: "/p/.glassjail.json"}, t.TempDir(), store)
-	if err == nil || !strings.Contains(err.Error(), "trusted policies") {
-		t.Errorf("err = %v, want refusal to grant write access to the trust store", err)
+	return resolveSetup(pol, policy.Source{Path: "/p/.glassjail.json"}, t.TempDir(), testGuarded(home))
+}
+
+func TestResolveSetupProtectsGlassJailState(t *testing.T) {
+	tests := []struct {
+		name, policy, wantErr string
+	}{
+		{"trust store writable", `{"version":1,"filesystem":{"write":["~/.config"]}}`, "trusted policies"},
+		{"recordings writable", `{"version":1,"filesystem":{"write":["~/.local"]}}`, "session recordings"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := setupWith(t, tt.policy); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want a refusal mentioning %q", err, tt.wantErr)
+			}
+		})
+	}
+
+	s, err := setupWith(t, `{"version":1,"filesystem":{"read":["~"]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.warnings) != 1 || !strings.Contains(s.warnings[0], "session recordings") {
+		t.Errorf("warnings = %q, want one about readable recordings", s.warnings)
 	}
 }
 
 func TestResolveSetupScrubsEnvironment(t *testing.T) {
 	t.Setenv("GLASSJAIL_TEST_TOKEN", "secret")
 	t.Setenv("PATH", "/usr/bin")
-	// Only the store's location matters here, and it must lie outside every
-	// path the default policy makes writable (temp directories included).
-	store := &policy.TrustStore{Path: "/nonexistent-glassjail-test/trusted.json"}
-	s, err := resolveSetup(policy.Default(), policy.Source{}, t.TempDir(), store)
+	// The guarded directories must lie outside every path the default policy
+	// makes writable, temp directories included.
+	g := testGuarded("/nonexistent-glassjail-home")
+	s, err := resolveSetup(policy.Default(), policy.Source{}, t.TempDir(), g)
 	if err != nil {
 		t.Fatal(err)
 	}

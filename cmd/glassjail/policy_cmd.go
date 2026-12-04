@@ -152,7 +152,7 @@ func policyShow(w io.Writer, args []string) int {
 		errorf("%v", err)
 		return 1
 	}
-	store, err := policy.DefaultTrustStore()
+	g, store, _, err := defaultGuarded()
 	if err != nil {
 		errorf("%v", err)
 		return 1
@@ -163,13 +163,16 @@ func policyShow(w io.Writer, args []string) int {
 		errorf("%v", err)
 		return 1
 	}
-	s, err := resolveSetup(pol, src, proj, store)
+	s, err := resolveSetup(pol, src, proj, g)
 	if err != nil {
 		errorf("%v", err)
 		return 1
 	}
 
 	fmt.Fprintf(w, "Policy    %s%s\n", src, trust)
+	for _, warning := range s.warnings {
+		fmt.Fprintf(w, "Warning   %s\n", warning)
+	}
 	fmt.Fprintf(w, "Project   %s\n\nFilesystem (each path includes everything beneath it)\n", proj)
 	for _, r := range s.walls.Paths {
 		note := ""
