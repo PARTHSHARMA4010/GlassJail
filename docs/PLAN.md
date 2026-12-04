@@ -64,6 +64,8 @@ Launch flow: the supervisor re-executes its own binary as a small launcher. The 
 
 ## 6. Roadmap
 
+Detailed tasks, current status, and decisions: [IMPLEMENTATION.md](IMPLEMENTATION.md).
+
 | # | Milestone | Outcome |
 |---|---|---|
 | M0 | Foundation | Dev VM template, CI skeleton, proof-of-concept for Landlock + seccomp notify in pure Go |
