@@ -413,8 +413,31 @@ by having the supervisor perform what it allows (D57-D62).
 - A datagram with ancillary data, or a `sendmmsg`, is refused where the
   policy restricts its destination.
 
-Verified afterwards with real tools inside the walls: `go build`, `git`,
-`curl` (threaded resolver), `node`, and `npm` through the proxy.
+Verified afterwards with real tools inside the walls: `go build`, `git`
+(`add` and `commit`, which is renames and hard links), `curl` (threaded
+resolver), `node`, `npm` through the proxy, `tar`, `install`, `sed -i`,
+`truncate`, `rmdir`, and writes to `/dev/null` and `/dev/stdout` — plus the
+two refusals, a git hook and a path outside the walls. Those checks now live
+in [dev/checks/](../dev/checks) rather than on one machine, each building
+the binary itself, so the claims in the documentation can be reproduced
+anywhere.
+
+#### What stays open, and why
+
+- **I9, an upstream proxy.** The egress proxy dials destinations directly,
+  so a network that requires its own proxy is not supported. Deliberate:
+  nothing in the tested environment needs it, and an untested network path
+  in the one component every request goes through would be a liability.
+  It is a feature to add when something needs it, not a defect.
+- **I14, the Gemini CLI profile.** It asks for credentials before making
+  any request, so a run without them records nothing. The method to work it
+  out with your own credentials is in AGENTS.md.
+- **I7, I17, I18** are properties of the design: one seccomp supervisor per
+  process tree, calls that cannot be performed faithfully are refused, and
+  identifying a proxy's caller needs `/proc`.
+- **I3's remaining half:** Landlock rights newer than ABI 8 are not
+  requested, because their numbers cannot be verified here. A test fails if
+  the kernel has them (D64).
 
 
 ## Open issues

@@ -1,10 +1,13 @@
 # A walkthrough
 
 Every transcript below is real output from a session on Linux 7.0 with
-Landlock ABI 8, in a throwaway project directory. The only editing is to
-`curl`'s own flags: the runs used `-m 20 -o /dev/null -w http_code=%{http_code}`
-to keep the output to one line, and that is shortened to `curl -sI <url>`
-wherever it appears.
+Landlock ABI 8, in a throwaway project directory. Produce them yourself
+with [`dev/checks/walkthrough.sh`](../dev/checks/walkthrough.sh).
+
+Two edits, both cosmetic: the home directory is written as `/home/dev`
+rather than whoever ran it, and `curl`'s own flags are shortened — the runs
+used `-m 20 -o /dev/null -w http_code=%{http_code}` to keep the output to
+one line, which appears here as `curl -sI <url>`.
 
 ## 1. Check the kernel
 

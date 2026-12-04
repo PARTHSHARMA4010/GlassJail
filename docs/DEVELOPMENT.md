@@ -28,6 +28,7 @@ case they fail.
 | Shell inside the VM (same path as the checkout) | `make vm-shell` |
 | Full test suite inside the VM | `make test-vm` |
 | The dashboard in a real browser | `make test-browser` (once: `cd web && npx playwright install chromium` inside the VM) |
+| The checks behind the documentation's claims | the scripts in [dev/checks/](../dev/checks) — run any of them inside Linux |
 | Fuzz a parser | `go test -run xxx -fuzz FuzzParse ./internal/policy/` (or `./internal/hostrule/`) |
 | Build the dashboard | `make web` |
 | Check the committed dashboard matches its source | `make web-check` |
@@ -38,6 +39,22 @@ case they fail.
 The VM is disposable: `make vm-delete && make vm` rebuilds it from
 `dev/lima.yaml`. The checkout is mounted read-write at the same absolute path,
 so builds inside the VM see host edits immediately.
+
+## The checks behind the claims
+
+Everything the documentation asserts about real tools and real output comes
+from a script in [dev/checks/](../dev/checks), each of which builds the
+binary first and takes nothing from the machine it runs on:
+
+| Script | What it answers |
+|---|---|
+| `smoke.sh` | Does every documented command behave, from a clean state? (41 checks) |
+| `heavy.sh` | Do real tools work when the supervisor performs the file operations — a git commit, `tar`, `install`, `sed -i`, `truncate`, writes to devices — and are the protected paths still refused? |
+| `realcheck.sh` | Do `go build`, `git`, `curl`, `node` and `npm` work under the default walls and through the proxy? |
+| `approve-e2e.sh` | Does a prompt reach `glassjail watch`, and does answering it let the request through? |
+| `bench.sh` | What do the walls and the file watching cost on a real build? |
+| `walkthrough.sh`, `readme-transcripts.sh` | The transcripts in the documentation, produced rather than written |
+| `agent-profile.sh` | What does a tool ask for, under a policy that allows nothing? |
 
 ## The dashboard
 
