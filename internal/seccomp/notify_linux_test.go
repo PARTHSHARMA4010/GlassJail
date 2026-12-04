@@ -50,7 +50,7 @@ func execChild() {
 	prog, err := Build(FilterSpec{
 		Arch:      sys.AuditArch,
 		RejectX32: sys.RejectX32,
-		Notify:    []uint32{sys.SysExecve, sys.SysExecveat},
+		Notify:    []Trap{{Nr: sys.SysExecve}, {Nr: sys.SysExecveat}},
 	})
 	if err != nil {
 		fail(err)

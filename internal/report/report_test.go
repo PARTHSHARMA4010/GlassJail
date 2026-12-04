@@ -2,6 +2,7 @@ package report
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func sampleSession() record.Session {
 }
 
 func TestBuild(t *testing.T) {
-	s := Build(sampleSession(), sampleEvents(), nil, nil)
+	s := Build(sampleSession(), sampleEvents(), nil, nil, nil)
 	if s.Runs != 4 || s.Lookups != 1 {
 		t.Errorf("runs = %d, lookups = %d; want 4, 1", s.Runs, s.Lookups)
 	}
@@ -63,7 +64,7 @@ func TestReexecShowsLatestProgram(t *testing.T) {
 	s := Build(sampleSession(), []sandbox.Event{
 		exec(0, 10, 1, "/bin/sh", "sh", "-c", "exec ls"),
 		exec(1, 10, 1, "/usr/bin/ls", "ls"),
-	}, nil, nil)
+	}, nil, nil, nil)
 	if len(s.Tree) != 1 || s.Tree[0].Path != "/usr/bin/ls" {
 		t.Errorf("tree = %+v, want one process now running ls", s.Tree)
 	}
@@ -88,7 +89,7 @@ func TestNetworkSummary(t *testing.T) {
 		end(5, 10, 10),
 	}
 	events[0].Process = "git push"
-	s := Build(sampleSession(), nil, events, nil)
+	s := Build(sampleSession(), nil, events, nil, nil)
 
 	if len(s.Destinations) != 3 {
 		t.Fatalf("destinations = %+v", s.Destinations)
@@ -120,6 +121,68 @@ func TestNetworkSummary(t *testing.T) {
 	}
 }
 
+func TestFileSummary(t *testing.T) {
+	file := func(op, path, other, decision, reason string) sandbox.FileEvent {
+		return sandbox.FileEvent{Time: t0, Kind: sandbox.KindFile, Operation: op, Pid: 10,
+			Path: path, OtherPath: other, Decision: decision, Reason: reason}
+	}
+	const protect = "the policy protects /work/.git/hooks"
+	events := []sandbox.FileEvent{
+		file(sandbox.FileWrite, "/work/.git/hooks/pre-commit", "", sandbox.DecisionDeny, protect),
+		file(sandbox.FileWrite, "/work/.git/hooks/pre-commit", "", sandbox.DecisionDeny, protect),
+		file(sandbox.FileDelete, "/work/.git/hooks/pre-commit", "", sandbox.DecisionDeny, protect),
+		file(sandbox.FileRename, "/work/.git/hooks/post-commit", "/work/tmp", sandbox.DecisionDeny, protect),
+		file(sandbox.FileWrite, "/work/src/main.go", "", sandbox.DecisionAllow, ""),
+		file(sandbox.FileWrite, "/work/src/main.go", "", sandbox.DecisionAllow, ""),
+		file(sandbox.FileWrite, "/work/src/other.go", "", sandbox.DecisionAllow, ""),
+		file(sandbox.FileWrite, "/work/README.md", "", sandbox.DecisionAllow, ""),
+		// The notice that recording stopped short carries no path.
+		file(sandbox.FileWrite, "", "", sandbox.DecisionAllow, "after 20000 changes, further allowed ones are not recorded"),
+	}
+	s := Build(sampleSession(), nil, nil, nil, events)
+	f := s.Files
+
+	if f.Changed != 3 {
+		t.Errorf("changed = %d, want 3 distinct paths", f.Changed)
+	}
+	if !f.Partial {
+		t.Error("the recording-stopped-short notice was not picked up")
+	}
+	if len(f.Refusals) != 3 {
+		t.Fatalf("refusals = %+v, want three paths", f.Refusals)
+	}
+	first := f.Refusals[0]
+	if first.Path != "/work/.git/hooks/pre-commit" || first.Count != 3 {
+		t.Errorf("busiest refusal = %+v, want the hook with 3", first)
+	}
+	if !slices.Equal(first.Operations, []string{sandbox.FileWrite, sandbox.FileDelete}) {
+		t.Errorf("operations = %q", first.Operations)
+	}
+	// Both paths of the refused rename are listed.
+	paths := []string{f.Refusals[1].Path, f.Refusals[2].Path}
+	slices.Sort(paths)
+	if !slices.Equal(paths, []string{"/work/.git/hooks/post-commit", "/work/tmp"}) {
+		t.Errorf("rename paths = %q", paths)
+	}
+	if len(f.Busiest) == 0 || f.Busiest[0].Path != "/work/src" || f.Busiest[0].Files != 2 {
+		t.Errorf("busiest directories = %+v", f.Busiest)
+	}
+
+	var b bytes.Buffer
+	WriteText(&b, s, false)
+	out := b.String()
+	for _, want := range []string{
+		"Files     3 changed (recording stopped short), 3 paths refused",
+		"REFUSED 3      /work/.git/hooks/pre-commit  (write, delete)",
+		protect,
+		"changed 2      /work/src",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q\n---\n%s", want, out)
+		}
+	}
+}
+
 func TestDirectConnectionsInSummary(t *testing.T) {
 	direct := []sandbox.ConnectEvent{
 		{Kind: sandbox.KindConnect, Pid: 20, Host: "10.1.2.3", Port: 5432,
@@ -137,7 +200,7 @@ func TestDirectConnectionsInSummary(t *testing.T) {
 	proxied := []egress.Event{
 		netEvent(egress.KindNet, 1, "10.1.2.3", 5432, egress.DecisionAllow, "rule: db"),
 	}
-	s := Build(sampleSession(), nil, proxied, direct)
+	s := Build(sampleSession(), nil, proxied, direct, nil)
 
 	type key struct {
 		host   string
@@ -180,7 +243,7 @@ func TestDirectConnectionsInSummary(t *testing.T) {
 
 func TestWriteText(t *testing.T) {
 	var b bytes.Buffer
-	WriteText(&b, Build(sampleSession(), sampleEvents(), nil, nil), false)
+	WriteText(&b, Build(sampleSession(), sampleEvents(), nil, nil, nil), false)
 	out := b.String()
 	for _, want := range []string{
 		"Session   20261204-180000-aaaa",
@@ -209,7 +272,7 @@ func TestWriteTextIncompleteAndTruncated(t *testing.T) {
 		events = append(events, exec(i, 100+i, 1, "/usr/bin/true", "true"))
 	}
 	var b bytes.Buffer
-	WriteText(&b, Build(sess, events, nil, nil), false)
+	WriteText(&b, Build(sess, events, nil, nil, nil), false)
 	out := b.String()
 	for _, want := range []string{"incomplete", "… 40 more (use -all)", "… 20 more (use -all)"} {
 		if !strings.Contains(out, want) {
@@ -217,7 +280,7 @@ func TestWriteTextIncompleteAndTruncated(t *testing.T) {
 		}
 	}
 	b.Reset()
-	WriteText(&b, Build(sess, events, nil, nil), true)
+	WriteText(&b, Build(sess, events, nil, nil, nil), true)
 	if strings.Contains(b.String(), "more (use -all)") {
 		t.Error("-all output was truncated")
 	}

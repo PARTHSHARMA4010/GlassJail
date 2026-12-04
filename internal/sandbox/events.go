@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,17 @@ const (
 const (
 	KindExec    = "exec"    // a program was executed (execve or execveat)
 	KindConnect = "connect" // a process tried to open a connection itself
+	KindFile    = "file"    // a process tried to change a file
+)
+
+// What a file operation was trying to do.
+const (
+	FileWrite     = "write"
+	FileDelete    = "delete"
+	FileRename    = "rename"
+	FileLink      = "link"
+	FileTruncate  = "truncate"
+	FileCreateDir = "create directory"
 )
 
 // Connection decisions.
@@ -50,6 +62,92 @@ type Options struct {
 	// called from several goroutines at once, and may block: other activity
 	// in the sandbox continues to be handled.
 	OnConnect func(ConnectAttempt) ConnectVerdict
+	// OnFile decides what to do when a process changes a file. Nil leaves
+	// file operations alone, and nothing about them is intercepted, which
+	// is the cheaper arrangement. Same calling conditions as OnConnect.
+	OnFile func(FileOp) FileVerdict
+}
+
+// FileOp is a process asking to change what a path holds.
+type FileOp struct {
+	Pid  int
+	Kind string // one of the File* constants
+	// Path is the path as the call gave it, and Resolved its absolute form
+	// with symbolic links followed.
+	Path     string
+	Resolved string
+	// OtherPath is the second path of a rename or link, and OtherResolved
+	// its absolute form. Both are empty for other operations.
+	OtherPath     string
+	OtherResolved string
+	Flags         uint32 // open flags, where the call has them
+	// ReadOnly marks a call that turned out not to change anything after
+	// all, which only openat2 can do, since its flags are not an argument.
+	ReadOnly bool
+	// Err is set when the operation could not be read, which leaves
+	// nothing to judge.
+	Err error
+}
+
+// Targets are the paths the operation would change.
+func (o FileOp) Targets() []string {
+	targets := []string{o.Resolved}
+	if o.OtherResolved != "" {
+		targets = append(targets, o.OtherResolved)
+	}
+	return targets
+}
+
+// FileVerdict is the decision about one file operation.
+type FileVerdict struct {
+	Allow bool
+	Errno syscall.Errno // returned to the caller when Allow is false; default EACCES
+	// Reason is recorded and shown; for example "the policy protects this path".
+	Reason string
+}
+
+// FileEvent records a file operation and the decision made about it.
+type FileEvent struct {
+	Time      time.Time `json:"time"`
+	Kind      string    `json:"kind"`
+	Operation string    `json:"operation"`
+	Pid       int       `json:"pid"`
+	Path      string    `json:"path"`
+	OtherPath string    `json:"other_path,omitempty"`
+	Decision  string    `json:"decision"`
+	Reason    string    `json:"reason,omitempty"`
+	Err       string    `json:"error,omitempty"`
+}
+
+// Event builds the record of this operation and the decision made about it.
+func (o FileOp) Event(v FileVerdict) FileEvent {
+	e := FileEvent{
+		Time: time.Now().UTC(), Kind: KindFile, Operation: o.Kind, Pid: o.Pid,
+		Path: cmp.Or(o.Resolved, o.Path), OtherPath: o.OtherResolved,
+		Decision: DecisionDeny, Reason: v.Reason,
+	}
+	if v.Allow {
+		e.Decision = DecisionAllow
+	}
+	if o.Err != nil {
+		e.Err = o.Err.Error()
+	}
+	return e
+}
+
+// String renders the event as one readable line.
+func (e FileEvent) String() string {
+	line := fmt.Sprintf("%s %-5s %s %s", KindFile, e.Decision, e.Operation, quoteArg(e.Path))
+	if e.OtherPath != "" {
+		line += " from " + quoteArg(e.OtherPath)
+	}
+	if e.Reason != "" {
+		line += ": " + e.Reason
+	}
+	if e.Err != "" {
+		line += " [" + e.Err + "]"
+	}
+	return fmt.Sprintf("%s [%d] %s", KindFile, e.Pid, strings.TrimPrefix(line, KindFile+" "))
 }
 
 // ConnectAttempt is a process asking to open a connection.

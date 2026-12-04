@@ -11,14 +11,36 @@ const (
 	testExecve  = 221
 	testOpenat  = 56
 	testExecvat = 281
+	testUnlink  = 35
+)
+
+// write-intent flags, as the file traps use them
+const (
+	oWronly = 0o1
+	oRdwr   = 0o2
+	oCreat  = 0o100
+	oTrunc  = 0o1000
+
+	writeIntent = oWronly | oRdwr | oCreat | oTrunc
 )
 
 // seccompData serializes the fields of struct seccomp_data the filter reads.
-func seccompData(nr, arch uint32) []byte {
+func seccompData(nr, arch uint32, args ...uint64) []byte {
 	b := make([]byte, 64)
-	binary.NativeEndian.PutUint32(b[offNr:], nr)
-	binary.NativeEndian.PutUint32(b[offArch:], arch)
+	binary.LittleEndian.PutUint32(b[offNr:], nr)
+	binary.LittleEndian.PutUint32(b[offArch:], arch)
+	for i, v := range args {
+		binary.LittleEndian.PutUint64(b[offArgs+8*i:], v)
+	}
 	return b
+}
+
+func traps(nrs ...uint32) []Trap {
+	out := make([]Trap, len(nrs))
+	for i, nr := range nrs {
+		out[i] = Trap{Nr: nr}
+	}
+	return out
 }
 
 func TestBuildDecisions(t *testing.T) {
@@ -41,7 +63,7 @@ func TestBuildDecisions(t *testing.T) {
 			prog, err := Build(FilterSpec{
 				Arch:      testArch,
 				RejectX32: tt.rejectX32,
-				Notify:    []uint32{testExecve, testExecvat},
+				Notify:    traps(testExecve, testExecvat),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -57,30 +79,126 @@ func TestBuildDecisions(t *testing.T) {
 	}
 }
 
-func TestBuildRejectsBadLists(t *testing.T) {
+// A mask makes the filter intercept only the calls worth looking at: file
+// opens that intend to write, and not the far more numerous reads.
+func TestBuildArgumentMasks(t *testing.T) {
+	spec := FilterSpec{
+		Arch:   testArch,
+		Notify: []Trap{{Nr: testExecve}, {Nr: testOpenat, ArgIndex: 2, Mask: writeIntent}, {Nr: testUnlink}},
+	}
+	prog, err := Build(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name  string
+		nr    uint32
+		flags uint64
+		want  uint32
+	}{
+		{"read-only open allowed", testOpenat, 0, RetAllow},
+		{"open for writing", testOpenat, oWronly, RetUserNotif},
+		{"open for both", testOpenat, oRdwr, RetUserNotif},
+		{"create", testOpenat, oCreat, RetUserNotif},
+		{"truncate", testOpenat, oTrunc, RetUserNotif},
+		{"read-only with other flags allowed", testOpenat, 0o200000 /* O_PATH */, RetAllow},
+		{"create with other flags", testOpenat, oCreat | 0o2000000, RetUserNotif},
+		{"unmasked call before the masked one", testExecve, 0, RetUserNotif},
+		{"unmasked call after the masked one", testUnlink, 0, RetUserNotif},
+		{"unlisted call", 999, 0, RetAllow},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Run(prog, seccompData(tt.nr, testArch, 0, 0, tt.flags))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("action = %#x, want %#x", got, tt.want)
+			}
+		})
+	}
+}
+
+// Only the low 32 bits of an argument are tested; the flags of every call
+// that carries them fit there.
+func TestBuildMaskIgnoresHighBits(t *testing.T) {
+	prog, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{{Nr: testOpenat, ArgIndex: 2, Mask: oWronly}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Run(prog, seccompData(testOpenat, testArch, 0, 0, 1<<40)); got != RetAllow {
+		t.Errorf("high bits only: action = %#x, want allow", got)
+	}
+	if got, _ := Run(prog, seccompData(testOpenat, testArch, 0, 0, 1<<40|oWronly)); got != RetUserNotif {
+		t.Errorf("high bits plus a matching flag: action = %#x, want notify", got)
+	}
+}
+
+func TestBuildMasksOnSeveralArguments(t *testing.T) {
+	prog, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{
+		{Nr: 10, ArgIndex: 0, Mask: 0x1},
+		{Nr: 11, ArgIndex: 5, Mask: 0x2},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Run(prog, seccompData(10, testArch, 1)); got != RetUserNotif {
+		t.Errorf("first argument: action = %#x", got)
+	}
+	if got, _ := Run(prog, seccompData(11, testArch, 0, 0, 0, 0, 0, 2)); got != RetUserNotif {
+		t.Errorf("sixth argument: action = %#x", got)
+	}
+	if got, _ := Run(prog, seccompData(11, testArch, 2, 0, 0, 0, 0, 0)); got != RetAllow {
+		t.Errorf("the mask must look at the named argument only: action = %#x", got)
+	}
+}
+
+func TestBuildRejectsBadSpecs(t *testing.T) {
 	if _, err := Build(FilterSpec{Arch: testArch}); err == nil {
 		t.Error("empty notify list: want error")
 	}
-	if _, err := Build(FilterSpec{Arch: testArch, Notify: make([]uint32, maxNotify+1)}); err == nil {
-		t.Error("oversized notify list: want error")
+	if _, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{{Nr: 1, ArgIndex: 9, Mask: 1}}}); err == nil {
+		t.Error("argument index out of range: want error")
+	}
+	// A filter so large that its jumps could not reach the verdicts.
+	tooMany := make([]Trap, 300)
+	for i := range tooMany {
+		tooMany[i] = Trap{Nr: uint32(i)}
+	}
+	if _, err := Build(FilterSpec{Arch: testArch, Notify: tooMany}); err == nil {
+		t.Error("oversized filter: want error")
 	}
 }
 
 func TestBuildLargestListJumpsCorrectly(t *testing.T) {
-	nrs := make([]uint32, maxNotify)
-	for i := range nrs {
-		nrs[i] = uint32(1000 + i)
+	// Fill the program, half of the traps carrying a mask.
+	var list []Trap
+	for i := range 40 {
+		list = append(list, Trap{Nr: uint32(1000 + i)})
+		list = append(list, Trap{Nr: uint32(2000 + i), ArgIndex: 2, Mask: oWronly})
 	}
-	prog, err := Build(FilterSpec{Arch: testArch, RejectX32: true, Notify: nrs})
+	prog, err := Build(FilterSpec{Arch: testArch, RejectX32: true, Notify: list})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, nr := range []uint32{nrs[0], nrs[maxNotify-1]} {
+	for _, nr := range []uint32{1000, 1039} {
 		if got, _ := Run(prog, seccompData(nr, testArch)); got != RetUserNotif {
-			t.Errorf("nr %d: action = %#x, want notify", nr, got)
+			t.Errorf("unmasked nr %d: action = %#x, want notify", nr, got)
+		}
+	}
+	for _, nr := range []uint32{2000, 2039} {
+		if got, _ := Run(prog, seccompData(nr, testArch, 0, 0, oWronly)); got != RetUserNotif {
+			t.Errorf("masked nr %d with the flag: action = %#x, want notify", nr, got)
+		}
+		if got, _ := Run(prog, seccompData(nr, testArch, 0, 0, 0)); got != RetAllow {
+			t.Errorf("masked nr %d without the flag: action = %#x, want allow", nr, got)
 		}
 	}
 	if got, _ := Run(prog, seccompData(5, otherArch)); got != RetKillProcess {
 		t.Errorf("foreign arch: action = %#x, want kill", got)
+	}
+	if got, _ := Run(prog, seccompData(99, testArch)); got != RetAllow {
+		t.Errorf("unlisted call: action = %#x, want allow", got)
 	}
 }

@@ -55,6 +55,7 @@ func Run(opts Options) (int, error) {
 	planJSON, err := json.Marshal(plan{
 		Argv: opts.Argv, Env: env, Walls: opts.Walls,
 		WatchConnections: opts.OnConnect != nil,
+		WatchFiles:       opts.OnFile != nil,
 	})
 	if err != nil {
 		return ExitInternal, fmt.Errorf("sandbox: %w", err)
@@ -149,14 +150,24 @@ func Run(opts Options) (int, error) {
 	}
 	defer l.Close()
 
+	_, fileCalls := fileTraps()
 	served := make(chan error, 1)
 	go func() {
 		served <- l.Serve(func(n *seccomp.Notification) seccomp.Verdict {
-			if n.Data.Nr == int32(sys.SysConnect) {
+			switch {
+			case n.Data.Nr == int32(sys.SysExecve) || n.Data.Nr == int32(sys.SysExecveat):
+				onEvent(execEvent(l, n))
+				return seccomp.Verdict{Allow: true}
+			case opts.OnConnect != nil && n.Data.Nr == int32(sys.SysConnect):
 				return decideConnect(l, n, opts.OnConnect)
+			default:
+				if call, ok := fileCalls[n.Data.Nr]; ok && opts.OnFile != nil {
+					return decideFile(l, n, call, opts.OnFile)
+				}
+				// A call the filter sent but nothing here handles must not
+				// be blocked by accident.
+				return seccomp.Verdict{Allow: true}
 			}
-			onEvent(execEvent(l, n))
-			return seccomp.Verdict{Allow: true}
 		})
 	}()
 
@@ -201,6 +212,36 @@ func decideConnect(l *seccomp.Listener, n *seccomp.Notification,
 	}
 
 	v := decide(attempt)
+	if v.Allow {
+		return seccomp.Verdict{Allow: true}
+	}
+	errno := v.Errno
+	if errno == 0 {
+		errno = syscall.EACCES
+	}
+	return seccomp.Verdict{Allow: false, Errno: errno}
+}
+
+// decideFile asks the policy about a paused file operation.
+//
+// The same caveat as decideConnect applies: a refusal is exact, while an
+// approval lets the call run with arguments the calling process could still
+// change. The walls remain the boundary; this adds protection for paths
+// inside them, which the kernel's allowlist cannot express, and a record of
+// what was refused.
+func decideFile(l *seccomp.Listener, n *seccomp.Notification, call fileSyscall,
+	decide func(FileOp) FileVerdict) seccomp.Verdict {
+
+	op, err := describeFileOp(l, n, call)
+	if err != nil {
+		op.Err = err
+	} else if op.ReadOnly {
+		// openat2 carries its flags in memory rather than an argument, so
+		// the kernel filter could not tell this one was harmless.
+		return seccomp.Verdict{Allow: true}
+	}
+
+	v := decide(op)
 	if v.Allow {
 		return seccomp.Verdict{Allow: true}
 	}

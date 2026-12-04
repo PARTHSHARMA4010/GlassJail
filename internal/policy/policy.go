@@ -39,6 +39,12 @@ type Filesystem struct {
 	Read    []string `json:"read,omitempty"`
 	Write   []string `json:"write,omitempty"`   // implies read
 	Execute []string `json:"execute,omitempty"` // implies read
+	// Protect lists paths that may not be changed even where writing is
+	// otherwise allowed. The kernel's walls can only grant access, never
+	// carve an exception out of a granted directory, so these are enforced
+	// by watching the calls that change a file. An empty list means
+	// nothing is watched, which costs nothing.
+	Protect []string `json:"protect,omitempty"`
 }
 
 // Network allow-lists TCP ports. Port 0 in Bind allows ephemeral ports.
@@ -185,6 +191,7 @@ func (p *Policy) validate() error {
 		{"filesystem.read", p.Filesystem.Read},
 		{"filesystem.write", p.Filesystem.Write},
 		{"filesystem.execute", p.Filesystem.Execute},
+		{"filesystem.protect", p.Filesystem.Protect},
 	}
 	for _, l := range lists {
 		for _, path := range l.paths {
@@ -246,10 +253,10 @@ type Context struct {
 
 // Resolved is a policy with every path made absolute and deduplicated.
 type Resolved struct {
-	Read, Write, Execute []string
-	Network              *Network
-	EnvPass              []string
-	EnvSet               map[string]string
+	Read, Write, Execute, Protect []string
+	Network                       *Network
+	EnvPass                       []string
+	EnvSet                        map[string]string
 }
 
 // Resolve expands the policy's paths in ctx.
@@ -261,6 +268,7 @@ func (p *Policy) Resolve(ctx Context) (*Resolved, error) {
 		Read:    expandAll(p.Filesystem.Read, ctx),
 		Write:   expandAll(p.Filesystem.Write, ctx),
 		Execute: expandAll(p.Filesystem.Execute, ctx),
+		Protect: expandAll(p.Filesystem.Protect, ctx),
 		EnvPass: slices.Clone(p.Env.Pass),
 		EnvSet:  maps.Clone(p.Env.Set),
 	}

@@ -36,6 +36,9 @@ type plan struct {
 	// WatchConnections adds connect(2) to the intercepted calls, so
 	// connections a process opens itself are recorded and decided.
 	WatchConnections bool `json:"watch_connections,omitempty"`
+	// WatchFiles adds the calls that change a file. Read-only opens are
+	// filtered out in the kernel, so a build's many reads cost nothing.
+	WatchFiles bool `json:"watch_files,omitempty"`
 }
 
 // MaybeLaunch must be the first call in main, and in TestMain of packages
@@ -87,7 +90,7 @@ func launch() int {
 		}
 	}
 
-	prog, err := seccomp.Build(filterSpec(p.WatchConnections))
+	prog, err := seccomp.Build(filterSpec(p.WatchConnections, p.WatchFiles))
 	if err != nil {
 		return fail(ExitInternal, "%v", err)
 	}
@@ -135,10 +138,14 @@ func envValue(env []string, name string) string {
 	return ""
 }
 
-func filterSpec(watchConnections bool) seccomp.FilterSpec {
-	notify := []uint32{sys.SysExecve, sys.SysExecveat}
+func filterSpec(watchConnections, watchFiles bool) seccomp.FilterSpec {
+	notify := []seccomp.Trap{{Nr: sys.SysExecve}, {Nr: sys.SysExecveat}}
 	if watchConnections {
-		notify = append(notify, sys.SysConnect)
+		notify = append(notify, seccomp.Trap{Nr: sys.SysConnect})
+	}
+	if watchFiles {
+		traps, _ := fileTraps()
+		notify = append(notify, traps...)
 	}
 	return seccomp.FilterSpec{
 		Arch:      sys.AuditArch,

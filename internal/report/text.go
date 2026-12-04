@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
@@ -49,6 +50,7 @@ func WriteText(w io.Writer, s *Summary, all bool) {
 		fmt.Fprintf(w, "  %5d  %s\n", p.Runs, p.Path)
 	}
 
+	writeFiles(w, s, all)
 	writeNetwork(w, s, all)
 
 	if len(s.Tree) > 0 {
@@ -76,6 +78,43 @@ func WriteText(w io.Writer, s *Summary, all bool) {
 			fmt.Fprintf(w, "  %9s  %s\n", "+"+offset(e.Time.Sub(sess.Started)), e)
 		}
 	}
+}
+
+func writeFiles(w io.Writer, s *Summary, all bool) {
+	f := s.Files
+	if f.Changed == 0 && len(f.Refusals) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\nFiles     %d changed", f.Changed)
+	if f.Partial {
+		fmt.Fprint(w, " (recording stopped short)")
+	}
+	if n := len(f.Refusals); n > 0 {
+		fmt.Fprintf(w, ", %d path%s refused", n, plural(n))
+	}
+	fmt.Fprintln(w)
+
+	for i, r := range f.Refusals {
+		if !all && i == defaultDestinations {
+			fmt.Fprintf(w, "  … %d more (use -all)\n", len(f.Refusals)-i)
+			break
+		}
+		fmt.Fprintf(w, "  %-14s %s  (%s)\n", fmt.Sprintf("REFUSED %d", r.Count), r.Path,
+			strings.Join(r.Operations, ", "))
+		for _, reason := range r.Reasons {
+			fmt.Fprintf(w, "  %-14s %s\n", "", reason)
+		}
+	}
+	for _, d := range f.Busiest {
+		fmt.Fprintf(w, "  %-14s %s\n", fmt.Sprintf("changed %d", d.Files), d.Path)
+	}
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
 }
 
 func writeNetwork(w io.Writer, s *Summary, all bool) {

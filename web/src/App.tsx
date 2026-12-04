@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchPage, fetchSessions, inlinedPage, isStatic, sendAnswer, streamURL } from "./api";
 import type { ApprovalRequest, Page, Scope, Session, Update } from "./types";
 import { Approvals } from "./panels/Approvals";
+import { FilesPanel } from "./panels/FilesPanel";
 import { Header } from "./panels/Header";
 import { Network } from "./panels/Network";
 import { Processes } from "./panels/Processes";
@@ -177,6 +178,7 @@ export function App() {
           waiting={visiblePending.length}
         />
         <Processes tree={summary.tree} programs={summary.programs} runs={summary.runs} lookups={summary.path_lookups} />
+        {summary.files && <FilesPanel files={summary.files} />}
       </div>
       <Timeline events={summary.timeline} startedISO={summary.session.started} />
     </main>

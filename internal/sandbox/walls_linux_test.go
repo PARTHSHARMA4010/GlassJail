@@ -50,6 +50,11 @@ func runHelper(spec string) int {
 		if c, err = net.DialTimeout("unix", arg, 5*time.Second); err == nil {
 			c.Close()
 		}
+	case "delete":
+		err = os.Remove(arg)
+	case "rename":
+		from, to, _ := strings.Cut(arg, "\x1f")
+		err = os.Rename(from, to)
 	case "signal":
 		pid, _ := strconv.Atoi(arg)
 		err = syscall.Kill(pid, 0) // permission check only; delivers nothing

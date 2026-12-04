@@ -23,6 +23,13 @@
       "~/.npm",
       "~/.cargo"
     ],
+    "protect": [
+      ".git/hooks",
+      ".git/config",
+      ".envrc",
+      ".vscode/tasks.json",
+      ".vscode/launch.json"
+    ],
     "execute": [
       ".",
       "/usr",

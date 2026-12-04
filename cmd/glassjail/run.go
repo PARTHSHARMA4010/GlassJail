@@ -163,6 +163,12 @@ func runCmd(args []string) int {
 			if *verbose || (e.Kind == egress.KindNet && e.Decision == egress.DecisionDeny) {
 				say("%s", e)
 			}
+		case sandbox.FileEvent:
+			if *verbose || e.Decision == sandbox.DecisionDeny {
+				if sayOnce(e.Decision + "\x00" + e.Path + "\x00" + e.Reason) {
+					say("%s", e)
+				}
+			}
 		case sandbox.ConnectEvent:
 			// A single request can try every address a name resolves to, so
 			// show each destination and decision once. All of them are
@@ -238,6 +244,13 @@ func runCmd(args []string) int {
 			watcher.proxy = netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(ns.port))
 		}
 		opts.OnConnect = watcher.decide
+
+		// Watch the calls that change a file, but only when the policy
+		// protects something: otherwise there is nothing to add, and
+		// intercepting them would cost for no reason.
+		if files := newFileWatcher(setup.resolved, emit); files.watching() {
+			opts.OnFile = files.decide
+		}
 	}
 
 	opts.OnEvent = func(e sandbox.Event) { emit(e) }

@@ -6,10 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/landlock"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sys"
 )
+
+// StandardDevices are the device files every confined command may use,
+// whatever the policy says. Deciding file operations needs the same list,
+// so it comes from here rather than being written twice.
+func StandardDevices() []PathRule { return slices.Clone(deviceRules) }
 
 // deviceRules are granted to every confined command: devices nearly every
 // program opens. Missing ones are skipped.

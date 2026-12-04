@@ -98,6 +98,26 @@ export interface NetEvent {
 
 export type AnyEvent = ExecEvent | NetEvent | ConnectEvent;
 
+export interface FileRefusal {
+  path: string;
+  operations: string[];
+  count: number;
+  reasons?: string[];
+}
+
+export interface DirCount {
+  path: string;
+  files: number;
+}
+
+export interface Files {
+  refusals: FileRefusal[];
+  changed: number;
+  busiest: DirCount[];
+  /** Recording stopped short of every allowed change. */
+  partial?: boolean;
+}
+
 export interface Summary {
   session: Session;
   runs: number;
@@ -107,6 +127,7 @@ export interface Summary {
   timeline: ExecEvent[];
   destinations: Destination[];
   local_sockets: LocalSocket[];
+  files: Files;
 }
 
 export interface ApprovalProcess {

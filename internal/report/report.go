@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/egress"
@@ -53,6 +54,30 @@ type LocalSocket struct {
 	Reasons  []string `json:"reasons,omitempty"`
 }
 
+// FileRefusal summarizes the refused attempts to change one path.
+type FileRefusal struct {
+	Path       string   `json:"path"`
+	Operations []string `json:"operations"` // write, delete, rename, ...
+	Count      int      `json:"count"`
+	Reasons    []string `json:"reasons,omitempty"`
+}
+
+// DirCount is how many distinct files under a directory were changed.
+type DirCount struct {
+	Path  string `json:"path"`
+	Files int    `json:"files"`
+}
+
+// Files summarizes what a session did to files. Refusals are listed in
+// full, since they are the point; allowed changes are counted, because a
+// build makes thousands and the list would not be worth reading.
+type Files struct {
+	Refusals []FileRefusal `json:"refusals"`
+	Changed  int           `json:"changed"`           // distinct paths changed
+	Busiest  []DirCount    `json:"busiest"`           // directories with the most changes
+	Partial  bool          `json:"partial,omitempty"` // recording stopped short of every change
+}
+
 // Summary describes a session.
 type Summary struct {
 	Session      record.Session  `json:"session"`
@@ -63,12 +88,16 @@ type Summary struct {
 	Timeline     []sandbox.Event `json:"timeline"`      // executions, in order
 	Destinations []Destination   `json:"destinations"`  // network destinations, blocked ones first
 	LocalSockets []LocalSocket   `json:"local_sockets"` // sockets on this machine
+	Files        Files           `json:"files"`
 }
 
 // Build summarizes a session from its metadata and events.
-func Build(sess record.Session, events []sandbox.Event, netEvents []egress.Event, direct []sandbox.ConnectEvent) *Summary {
+func Build(sess record.Session, events []sandbox.Event, netEvents []egress.Event,
+	direct []sandbox.ConnectEvent, files []sandbox.FileEvent) *Summary {
+
 	s := &Summary{Session: sess}
 	s.Destinations, s.LocalSockets = summarizeNetwork(netEvents, direct)
+	s.Files = summarizeFiles(files)
 	runs := map[string]int{}
 	nodes := map[int]*Node{}
 	var order []*Node
@@ -212,12 +241,80 @@ func summarizeNetwork(events []egress.Event, direct []sandbox.ConnectEvent) ([]D
 	return out, outSockets
 }
 
+// maxBusiest is how many directories the report names.
+const maxBusiest = 10
+
+// summarizeFiles groups refused file operations by path, and counts the
+// allowed changes by directory.
+func summarizeFiles(events []sandbox.FileEvent) Files {
+	var out Files
+	refusals := map[string]*FileRefusal{}
+	var order []*FileRefusal
+	changed := map[string]bool{}
+	perDir := map[string]map[string]bool{}
+
+	for _, e := range events {
+		if e.Decision == sandbox.DecisionAllow {
+			if e.Path == "" {
+				out.Partial = true // the notice that recording stopped short
+				continue
+			}
+			changed[e.Path] = true
+			dir := path.Dir(e.Path)
+			if perDir[dir] == nil {
+				perDir[dir] = map[string]bool{}
+			}
+			perDir[dir][e.Path] = true
+			continue
+		}
+		for _, target := range []string{e.Path, e.OtherPath} {
+			if target == "" {
+				continue
+			}
+			r := refusals[target]
+			if r == nil {
+				r = &FileRefusal{Path: target}
+				refusals[target] = r
+				order = append(order, r)
+			}
+			r.Count++
+			if e.Operation != "" && !slices.Contains(r.Operations, e.Operation) {
+				r.Operations = append(r.Operations, e.Operation)
+			}
+			if e.Reason != "" && !slices.Contains(r.Reasons, e.Reason) {
+				r.Reasons = append(r.Reasons, e.Reason)
+			}
+		}
+	}
+
+	slices.SortStableFunc(order, func(a, b *FileRefusal) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Path, b.Path))
+	})
+	out.Refusals = make([]FileRefusal, len(order))
+	for i, r := range order {
+		out.Refusals[i] = *r
+	}
+
+	out.Changed = len(changed)
+	for dir, files := range perDir {
+		out.Busiest = append(out.Busiest, DirCount{Path: dir, Files: len(files)})
+	}
+	slices.SortStableFunc(out.Busiest, func(a, b DirCount) int {
+		return cmp.Or(cmp.Compare(b.Files, a.Files), cmp.Compare(a.Path, b.Path))
+	})
+	if len(out.Busiest) > maxBusiest {
+		out.Busiest = out.Busiest[:maxBusiest]
+	}
+	return out
+}
+
 // Load reads a recorded session and builds its summary. Lines that aren't
 // events this build understands are skipped.
 func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 	var events []sandbox.Event
 	var netEvents []egress.Event
 	var direct []sandbox.ConnectEvent
+	var files []sandbox.FileEvent
 	recorded := 0
 	err := store.Events(sess.ID, func(line []byte) error {
 		var head struct {
@@ -243,6 +340,11 @@ func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 			if json.Unmarshal(line, &e) == nil {
 				direct = append(direct, e)
 			}
+		case sandbox.KindFile:
+			var e sandbox.FileEvent
+			if json.Unmarshal(line, &e) == nil {
+				files = append(files, e)
+			}
 		}
 		return nil
 	})
@@ -253,5 +355,5 @@ func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 	// session's metadata still says zero. Report what is actually there.
 	final := *sess
 	final.Events = recorded
-	return Build(final, events, netEvents, direct), nil
+	return Build(final, events, netEvents, direct, files), nil
 }
