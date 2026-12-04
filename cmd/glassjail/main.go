@@ -17,9 +17,12 @@ Usage:
   glassjail run [flags] -- command [args...]
                        run a command inside the walls
   glassjail watch      answer approval prompts for a running session
+  glassjail ui [session]
+                       open a dashboard for a session in your browser
   glassjail sessions   list recorded sessions
   glassjail report [session]
                        summarize what a session did (default: the last one)
+                       -html file writes a shareable single-file report
   glassjail policy init|trust|forget|show
                        create, approve, or inspect a project's policy
   glassjail doctor     report which sandbox protections this kernel supports
@@ -40,6 +43,8 @@ func main() {
 		os.Exit(runCmd(os.Args[2:]))
 	case "watch":
 		os.Exit(watchCmd(os.Stdin, os.Stdout, os.Args[2:]))
+	case "ui":
+		os.Exit(uiCmd(os.Stdout, os.Args[2:]))
 	case "sessions":
 		os.Exit(sessionsCmd(os.Stdout, os.Args[2:]))
 	case "report":

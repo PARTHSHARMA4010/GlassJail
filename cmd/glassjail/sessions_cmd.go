@@ -6,11 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"text/tabwriter"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/report"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/ui"
 )
 
 func sessionsCmd(w io.Writer, args []string) int {
@@ -62,6 +64,7 @@ func reportCmd(w io.Writer, args []string) int {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the summary as JSON")
 	all := fs.Bool("all", false, "do not truncate the program list, process tree, or timeline")
+	htmlOut := fs.String("html", "", "write a self-contained HTML report to `file` (\"-\" for standard output)")
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), "Usage: glassjail report [flags] [session]\n\n"+
 			"session is a session ID, a unique prefix of one, or \"last\" (the default).\n\n")
@@ -92,6 +95,9 @@ func reportCmd(w io.Writer, args []string) int {
 		errorf("%v", err)
 		return 1
 	}
+	if *htmlOut != "" {
+		return writeHTMLReport(w, *htmlOut, summary)
+	}
 	if *asJSON {
 		enc := json.NewEncoder(w)
 		enc.SetEscapeHTML(false)
@@ -103,6 +109,37 @@ func reportCmd(w io.Writer, args []string) int {
 		return 0
 	}
 	report.WriteText(w, summary, *all)
+	return 0
+}
+
+// writeHTMLReport writes a shareable single-file report. It is the
+// dashboard's own page with the session's data inlined, so it opens
+// anywhere with no server.
+func writeHTMLReport(stdout io.Writer, path string, summary *report.Summary) int {
+	page := ui.Page{Summary: summary, Version: version}
+	if path == "-" {
+		if err := report.WriteHTML(stdout, ui.Assets(), page); err != nil {
+			errorf("%v", err)
+			return 1
+		}
+		return 0
+	}
+	// Reports carry command lines, which may include secrets: keep it private.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	err = report.WriteHTML(f, ui.Assets(), page)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(path)
+		errorf("%v", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Wrote %s\n", path)
 	return 0
 }
 
