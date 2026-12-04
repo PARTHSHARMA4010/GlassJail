@@ -38,23 +38,37 @@ type Destination struct {
 	Received int64    `json:"received"`
 	Reasons  []string `json:"reasons,omitempty"` // why connections were decided as they were
 	Programs []string `json:"programs,omitempty"`
+	// Direct is true when the process opened the connection itself rather
+	// than through the proxy, so no host name was involved.
+	Direct bool `json:"direct,omitempty"`
+}
+
+// LocalSocket summarizes the connections to one socket on this machine,
+// such as a container daemon's.
+type LocalSocket struct {
+	Path     string   `json:"path"`
+	Abstract bool     `json:"abstract,omitempty"` // a name rather than a file
+	Allowed  int      `json:"allowed"`
+	Denied   int      `json:"denied"`
+	Reasons  []string `json:"reasons,omitempty"`
 }
 
 // Summary describes a session.
 type Summary struct {
 	Session      record.Session  `json:"session"`
-	Runs         int             `json:"runs"`         // executions of existing programs
-	Lookups      int             `json:"path_lookups"` // attempts on paths that didn't exist, e.g. PATH searches
-	Programs     []Program       `json:"programs"`     // most-run first
-	Tree         []*Node         `json:"tree"`         // processes whose parent isn't in the session
-	Timeline     []sandbox.Event `json:"timeline"`     // executions, in order
-	Destinations []Destination   `json:"destinations"` // network destinations, blocked ones first
+	Runs         int             `json:"runs"`          // executions of existing programs
+	Lookups      int             `json:"path_lookups"`  // attempts on paths that didn't exist, e.g. PATH searches
+	Programs     []Program       `json:"programs"`      // most-run first
+	Tree         []*Node         `json:"tree"`          // processes whose parent isn't in the session
+	Timeline     []sandbox.Event `json:"timeline"`      // executions, in order
+	Destinations []Destination   `json:"destinations"`  // network destinations, blocked ones first
+	LocalSockets []LocalSocket   `json:"local_sockets"` // sockets on this machine
 }
 
 // Build summarizes a session from its metadata and events.
-func Build(sess record.Session, events []sandbox.Event, netEvents []egress.Event) *Summary {
+func Build(sess record.Session, events []sandbox.Event, netEvents []egress.Event, direct []sandbox.ConnectEvent) *Summary {
 	s := &Summary{Session: sess}
-	s.Destinations = summarizeNetwork(netEvents)
+	s.Destinations, s.LocalSockets = summarizeNetwork(netEvents, direct)
 	runs := map[string]int{}
 	nodes := map[int]*Node{}
 	var order []*Node
@@ -100,39 +114,48 @@ func Build(sess record.Session, events []sandbox.Event, netEvents []egress.Event
 	return s
 }
 
-// summarizeNetwork groups network events by destination. Destinations with
-// blocked connections come first, then the rest by traffic.
-func summarizeNetwork(events []egress.Event) []Destination {
+// summarizeNetwork groups connections by destination: those the proxy
+// decided, and those a process opened itself. Destinations with blocked
+// connections come first, then the rest by traffic.
+func summarizeNetwork(events []egress.Event, direct []sandbox.ConnectEvent) ([]Destination, []LocalSocket) {
+	// Connections made through the proxy and connections a process opened
+	// itself are counted separately, even to the same destination: they say
+	// different things about what the command did.
 	type key struct {
-		host string
-		port int
+		host   string
+		port   int
+		direct bool
 	}
 	byKey := map[key]*Destination{}
 	conn := map[uint64]*Destination{}
 	var order []*Destination
-	for _, e := range events {
-		if e.Kind != egress.KindNet {
-			continue
-		}
-		k := key{e.Host, e.Port}
+	add := func(host string, port int, allowed bool, reason, program string, isDirect bool) *Destination {
+		k := key{host, port, isDirect}
 		d := byKey[k]
 		if d == nil {
-			d = &Destination{Host: e.Host, Port: e.Port}
+			d = &Destination{Host: host, Port: port, Direct: isDirect}
 			byKey[k] = d
 			order = append(order, d)
 		}
-		if e.Decision == egress.DecisionAllow {
+		if allowed {
 			d.Allowed++
 		} else {
 			d.Denied++
 		}
-		if e.Reason != "" && !slices.Contains(d.Reasons, e.Reason) {
-			d.Reasons = append(d.Reasons, e.Reason)
+		if reason != "" && !slices.Contains(d.Reasons, reason) {
+			d.Reasons = append(d.Reasons, reason)
 		}
-		if e.Process != "" && !slices.Contains(d.Programs, e.Process) {
-			d.Programs = append(d.Programs, e.Process)
+		if program != "" && !slices.Contains(d.Programs, program) {
+			d.Programs = append(d.Programs, program)
 		}
-		conn[e.Conn] = d
+		return d
+	}
+
+	for _, e := range events {
+		if e.Kind != egress.KindNet {
+			continue
+		}
+		conn[e.Conn] = add(e.Host, e.Port, e.Decision == egress.DecisionAllow, e.Reason, e.Process, false)
 	}
 	for _, e := range events {
 		if d := conn[e.Conn]; e.Kind == egress.KindNetEnd && d != nil {
@@ -140,6 +163,33 @@ func summarizeNetwork(events []egress.Event) []Destination {
 			d.Received += e.Received
 		}
 	}
+
+	sockets := map[string]*LocalSocket{}
+	var socketOrder []*LocalSocket
+	for _, e := range direct {
+		allowed := e.Decision == sandbox.DecisionAllow
+		if e.UnixPath != "" {
+			s := sockets[e.UnixPath]
+			if s == nil {
+				s = &LocalSocket{Path: e.UnixPath, Abstract: e.Abstract}
+				sockets[e.UnixPath] = s
+				socketOrder = append(socketOrder, s)
+			}
+			if allowed {
+				s.Allowed++
+			} else {
+				s.Denied++
+			}
+			if e.Reason != "" && !slices.Contains(s.Reasons, e.Reason) {
+				s.Reasons = append(s.Reasons, e.Reason)
+			}
+			continue
+		}
+		if e.Host != "" {
+			add(e.Host, e.Port, allowed, e.Reason, "", true)
+		}
+	}
+
 	slices.SortStableFunc(order, func(a, b *Destination) int {
 		return cmp.Or(
 			cmp.Compare(b.Denied, a.Denied),
@@ -147,11 +197,19 @@ func summarizeNetwork(events []egress.Event) []Destination {
 			cmp.Compare(a.Host, b.Host),
 			cmp.Compare(a.Port, b.Port))
 	})
+	slices.SortStableFunc(socketOrder, func(a, b *LocalSocket) int {
+		return cmp.Or(cmp.Compare(b.Denied, a.Denied), cmp.Compare(a.Path, b.Path))
+	})
+
 	out := make([]Destination, len(order))
 	for i, d := range order {
 		out[i] = *d
 	}
-	return out
+	outSockets := make([]LocalSocket, len(socketOrder))
+	for i, s := range socketOrder {
+		outSockets[i] = *s
+	}
+	return out, outSockets
 }
 
 // Load reads a recorded session and builds its summary. Lines that aren't
@@ -159,6 +217,7 @@ func summarizeNetwork(events []egress.Event) []Destination {
 func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 	var events []sandbox.Event
 	var netEvents []egress.Event
+	var direct []sandbox.ConnectEvent
 	recorded := 0
 	err := store.Events(sess.ID, func(line []byte) error {
 		var head struct {
@@ -179,6 +238,11 @@ func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 			if json.Unmarshal(line, &e) == nil {
 				netEvents = append(netEvents, e)
 			}
+		case sandbox.KindConnect:
+			var e sandbox.ConnectEvent
+			if json.Unmarshal(line, &e) == nil {
+				direct = append(direct, e)
+			}
 		}
 		return nil
 	})
@@ -189,5 +253,5 @@ func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 	// session's metadata still says zero. Report what is actually there.
 	final := *sess
 	final.Events = recorded
-	return Build(final, events, netEvents), nil
+	return Build(final, events, netEvents, direct), nil
 }

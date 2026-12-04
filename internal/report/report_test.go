@@ -40,7 +40,7 @@ func sampleSession() record.Session {
 }
 
 func TestBuild(t *testing.T) {
-	s := Build(sampleSession(), sampleEvents(), nil)
+	s := Build(sampleSession(), sampleEvents(), nil, nil)
 	if s.Runs != 4 || s.Lookups != 1 {
 		t.Errorf("runs = %d, lookups = %d; want 4, 1", s.Runs, s.Lookups)
 	}
@@ -63,7 +63,7 @@ func TestReexecShowsLatestProgram(t *testing.T) {
 	s := Build(sampleSession(), []sandbox.Event{
 		exec(0, 10, 1, "/bin/sh", "sh", "-c", "exec ls"),
 		exec(1, 10, 1, "/usr/bin/ls", "ls"),
-	}, nil)
+	}, nil, nil)
 	if len(s.Tree) != 1 || s.Tree[0].Path != "/usr/bin/ls" {
 		t.Errorf("tree = %+v, want one process now running ls", s.Tree)
 	}
@@ -88,7 +88,7 @@ func TestNetworkSummary(t *testing.T) {
 		end(5, 10, 10),
 	}
 	events[0].Process = "git push"
-	s := Build(sampleSession(), nil, events)
+	s := Build(sampleSession(), nil, events, nil)
 
 	if len(s.Destinations) != 3 {
 		t.Fatalf("destinations = %+v", s.Destinations)
@@ -120,9 +120,67 @@ func TestNetworkSummary(t *testing.T) {
 	}
 }
 
+func TestDirectConnectionsInSummary(t *testing.T) {
+	direct := []sandbox.ConnectEvent{
+		{Kind: sandbox.KindConnect, Pid: 20, Host: "10.1.2.3", Port: 5432,
+			Decision: sandbox.DecisionAllow, Reason: "rule: 10.1.2.3:5432"},
+		{Kind: sandbox.KindConnect, Pid: 20, Host: "10.1.2.3", Port: 5432,
+			Decision: sandbox.DecisionAllow, Reason: "rule: 10.1.2.3:5432"},
+		{Kind: sandbox.KindConnect, Pid: 21, Host: "127.0.0.53", Port: 53,
+			Decision: sandbox.DecisionDeny, Reason: "the policy sends network traffic through GlassJail's proxy"},
+		{Kind: sandbox.KindConnect, Pid: 21, UnixPath: "/var/run/docker.sock",
+			Decision: sandbox.DecisionAllow, Reason: "local socket"},
+		{Kind: sandbox.KindConnect, Pid: 21, UnixPath: "/var/run/nscd/socket",
+			Decision: sandbox.DecisionAllow, Reason: "local socket"},
+	}
+	// The same host also seen through the proxy must not be marked direct.
+	proxied := []egress.Event{
+		netEvent(egress.KindNet, 1, "10.1.2.3", 5432, egress.DecisionAllow, "rule: db"),
+	}
+	s := Build(sampleSession(), nil, proxied, direct)
+
+	type key struct {
+		host   string
+		direct bool
+	}
+	found := map[key]Destination{}
+	for _, d := range s.Destinations {
+		found[key{d.Host, d.Direct}] = d
+	}
+	if d := found[key{"127.0.0.53", true}]; d.Denied != 1 {
+		t.Errorf("blocked direct destination = %+v", d)
+	}
+	// The same destination reached both ways is counted separately.
+	if d := found[key{"10.1.2.3", true}]; d.Allowed != 2 {
+		t.Errorf("direct connections to 10.1.2.3 = %+v, want 2 allowed", d)
+	}
+	if d := found[key{"10.1.2.3", false}]; d.Allowed != 1 {
+		t.Errorf("proxied connections to 10.1.2.3 = %+v, want 1 allowed", d)
+	}
+	if len(s.LocalSockets) != 2 || s.LocalSockets[0].Path != "/var/run/docker.sock" {
+		t.Errorf("local sockets = %+v", s.LocalSockets)
+	}
+	if s.LocalSockets[1].Allowed != 1 {
+		t.Errorf("nscd socket = %+v", s.LocalSockets[1])
+	}
+
+	var b bytes.Buffer
+	WriteText(&b, s, false)
+	out := b.String()
+	for _, want := range []string{
+		"BLOCKED 1      127.0.0.53:53  (opened directly)",
+		"Local sockets on this machine (2)",
+		"allowed 1      /var/run/docker.sock",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q\n---\n%s", want, out)
+		}
+	}
+}
+
 func TestWriteText(t *testing.T) {
 	var b bytes.Buffer
-	WriteText(&b, Build(sampleSession(), sampleEvents(), nil), false)
+	WriteText(&b, Build(sampleSession(), sampleEvents(), nil, nil), false)
 	out := b.String()
 	for _, want := range []string{
 		"Session   20261204-180000-aaaa",
@@ -151,7 +209,7 @@ func TestWriteTextIncompleteAndTruncated(t *testing.T) {
 		events = append(events, exec(i, 100+i, 1, "/usr/bin/true", "true"))
 	}
 	var b bytes.Buffer
-	WriteText(&b, Build(sess, events, nil), false)
+	WriteText(&b, Build(sess, events, nil, nil), false)
 	out := b.String()
 	for _, want := range []string{"incomplete", "… 40 more (use -all)", "… 20 more (use -all)"} {
 		if !strings.Contains(out, want) {
@@ -159,7 +217,7 @@ func TestWriteTextIncompleteAndTruncated(t *testing.T) {
 		}
 	}
 	b.Reset()
-	WriteText(&b, Build(sess, events, nil), true)
+	WriteText(&b, Build(sess, events, nil, nil), true)
 	if strings.Contains(b.String(), "more (use -all)") {
 		t.Error("-all output was truncated")
 	}

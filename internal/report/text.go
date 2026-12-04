@@ -98,22 +98,48 @@ func writeNetwork(w io.Writer, s *Summary, all bool) {
 			fmt.Fprintf(w, "  … %d more (use -all)\n", len(s.Destinations)-i)
 			break
 		}
-		status := fmt.Sprintf("allowed %d", d.Allowed)
-		if d.Denied > 0 {
-			status = fmt.Sprintf("BLOCKED %d", d.Denied)
-			if d.Allowed > 0 {
-				status += fmt.Sprintf(", allowed %d", d.Allowed)
-			}
-		}
 		traffic := ""
 		if d.Sent+d.Received > 0 {
 			traffic = fmt.Sprintf("  ↑%s ↓%s", byteSize(d.Sent), byteSize(d.Received))
 		}
-		fmt.Fprintf(w, "  %-14s %s%s\n", status, net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), traffic)
+		direct := ""
+		if d.Direct {
+			direct = "  (opened directly)"
+		}
+		fmt.Fprintf(w, "  %-14s %s%s%s\n", status(d.Allowed, d.Denied),
+			net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), traffic, direct)
 		for _, reason := range d.Reasons {
 			fmt.Fprintf(w, "  %-14s %s\n", "", reason)
 		}
 	}
+
+	if len(s.LocalSockets) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\nLocal sockets on this machine (%d)\n", len(s.LocalSockets))
+	for i, sock := range s.LocalSockets {
+		if !all && i == defaultDestinations {
+			fmt.Fprintf(w, "  … %d more (use -all)\n", len(s.LocalSockets)-i)
+			break
+		}
+		name := sock.Path
+		if sock.Abstract {
+			name = "@" + name
+		}
+		fmt.Fprintf(w, "  %-14s %s\n", status(sock.Allowed, sock.Denied), name)
+	}
+}
+
+// status renders the allowed and blocked counts for one destination.
+func status(allowed, denied int) string {
+	if denied == 0 {
+		return fmt.Sprintf("allowed %d", allowed)
+	}
+	s := fmt.Sprintf("BLOCKED %d", denied)
+	if allowed > 0 {
+		s += fmt.Sprintf(", allowed %d", allowed)
+	}
+	return s
 }
 
 func byteSize(n int64) string {
