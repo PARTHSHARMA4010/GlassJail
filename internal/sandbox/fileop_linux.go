@@ -81,7 +81,7 @@ func fileTraps() ([]seccomp.Trap, map[int32]fileSyscall) {
 		}
 		trap := seccomp.Trap{Nr: uint32(c.nr)}
 		if c.flagsArg >= 0 {
-			trap.ArgIndex, trap.Mask = c.flagsArg, writeIntent
+			trap.Test, trap.ArgIndex, trap.Mask = seccomp.TestAnyBits, c.flagsArg, writeIntent
 		}
 		traps = append(traps, trap)
 		byNr[int32(c.nr)] = c
@@ -115,6 +115,10 @@ func describeFileOp(l *seccomp.Listener, n *seccomp.Notification, call fileSysca
 	switch {
 	case call.flagsArg >= 0:
 		op.Flags = uint32(n.Data.Args[call.flagsArg])
+		// The kernel filter should not have sent a read-only open, but
+		// deciding it here too means a mistake in the filter costs speed
+		// rather than breaking every program that loads a library.
+		op.ReadOnly = op.Flags&writeIntent == 0
 	case call.nr == sys.SysOpenat2:
 		raw, err := mem.Read(n.Data.Args[2], openHowFlagsSize)
 		if err != nil {

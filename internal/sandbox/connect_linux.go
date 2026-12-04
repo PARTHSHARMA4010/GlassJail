@@ -26,23 +26,27 @@ const (
 // other than IP and local sockets yield an attempt with Known false: those
 // are kernel interfaces such as netlink, which carry no destination.
 func describeConnect(l *seccomp.Listener, n *seccomp.Notification) (ConnectAttempt, error) {
-	a := ConnectAttempt{Pid: int(n.Pid)}
-	addr, size := n.Data.Args[1], int(int32(n.Data.Args[2]))
+	mem, err := l.OpenMemory(n)
+	if err != nil {
+		return ConnectAttempt{Pid: int(n.Pid)}, err
+	}
+	defer mem.Close()
+	return readSockaddr(mem, n.Data.Args[1], int(int32(n.Data.Args[2])), int(n.Pid))
+}
+
+// readSockaddr reads a socket address of the given length from a process's
+// memory. The same shape serves a connect and a datagram's destination.
+func readSockaddr(mem *seccomp.Memory, addr uint64, size, pid int) (ConnectAttempt, error) {
+	a := ConnectAttempt{Pid: pid}
 	if size < 2 || size > maxSockaddr {
 		return a, fmt.Errorf("address length %d is out of range", size)
 	}
-
-	mem, err := l.OpenMemory(n)
-	if err != nil {
-		return a, err
-	}
-	defer mem.Close()
 	raw, err := mem.Read(addr, size)
 	if err != nil {
 		return a, err
 	}
 
-	switch family := binary.NativeEndian.Uint16(raw); family {
+	switch family := binary.LittleEndian.Uint16(raw); family {
 	case afInet:
 		if size < sizeInet {
 			return a, fmt.Errorf("IPv4 address is %d bytes, want %d", size, sizeInet)
@@ -55,7 +59,7 @@ func describeConnect(l *seccomp.Listener, n *seccomp.Notification) (ConnectAttem
 			return a, fmt.Errorf("IPv6 address is %d bytes, want %d", size, sizeInet6)
 		}
 		ip := netip.AddrFrom16([16]byte(raw[8:24]))
-		if scope := binary.NativeEndian.Uint32(raw[24:28]); scope != 0 {
+		if scope := binary.LittleEndian.Uint32(raw[24:28]); scope != 0 {
 			ip = ip.WithZone(fmt.Sprint(scope))
 		}
 		a.Addr = netip.AddrPortFrom(ip, binary.BigEndian.Uint16(raw[2:4]))
@@ -92,7 +96,7 @@ func trimNUL(b []byte) []byte {
 	return b
 }
 
-// The protocol of the socket is deliberately not reported. Borrowing the
-// target's descriptor to ask the kernel worked only some of the time, which
-// made the same destination appear with and without it, and the destination
-// and port already say what matters.
+// The protocol of an intercepted socket is deliberately not reported.
+// Borrowing the target's descriptor to ask the kernel worked only some of
+// the time, so the same destination appeared with and without it, and the
+// destination and port already say what matters.

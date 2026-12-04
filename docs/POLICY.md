@@ -88,8 +88,9 @@ turn the whole mechanism off.
 **What it costs.** Read-only opens are filtered out inside the kernel, so
 the thousands of files a build reads never reach GlassJail. Only calls that
 mean to change something are inspected. Measured on a full Go rebuild of
-this project (4.63 s unsandboxed): 4.64 s inside the walls with `protect`
-empty, and 4.94 s with it set — about 7%.
+this project (4.55 s unsandboxed): about 4.8 s with everything watched, or
+roughly 6%. Run-to-run variation is around 0.2 s, so treat it as "a few per
+cent", not a precise figure.
 
 **What it does not do.** A refusal is exact: the call never runs. But the
 path is read from the calling process's memory, and a program could change
@@ -121,7 +122,7 @@ The proxy checks each destination against your rules:
 | `deny` | Destinations that are never permitted. Deny wins over allow |
 | `default` | What happens to everything else: `"ask"` (the default) pauses the connection until you answer, `"allow"` permits it and records it, `"deny"` refuses it |
 | `ask_timeout` | How long a prompt waits before the connection is refused. Default `"2m"`, range 5s to 1h |
-| `allow_private` | Permit destinations on local or private networks. Off by default |
+| `allow_private` | Permit destinations on local or private networks. Off by default. Note that it also lets the command reach services on your own machine *through the proxy*, even ports the walls would not let it dial directly; the proxy still refuses to connect to itself |
 
 Destination patterns are a host with an optional port:
 
@@ -151,12 +152,24 @@ the sandbox. A caller it cannot identify is served, and that is recorded.
 
 ### Connections that skip the proxy
 
-A program can ignore the proxy settings and try to connect on its own. Those
-attempts are intercepted, recorded, and decided:
+A program can ignore the proxy settings and try to reach the network on its
+own, either by connecting or by sending a datagram that carries its own
+destination. Both are intercepted, recorded, and decided:
 
 ```console
 glassjail: connect [34540] direct deny  127.0.0.53:53: the policy sends network traffic through GlassJail's proxy
+glassjail: connect [34612] datagram deny 8.8.8.8:53: the policy sends network traffic through GlassJail's proxy
 ```
+
+That second line is what closes name lookups as a way out: a program could
+otherwise send whatever it liked inside a DNS query. A send on a socket that
+was already connected carries no destination, and the kernel filter drops
+those, so ordinary traffic costs nothing.
+
+One consequence worth knowing: **a policy that lists ports but has no proxy
+now needs port 53 in `connect` for name lookups to work**, because UDP is
+judged by the same rules as TCP. A policy with a proxy does not, since the
+proxy resolves names itself.
 
 Without this, such a connection just failed inside the command with no
 explanation. Refusals are exact: the call never runs. An approval lets the call
@@ -247,7 +260,7 @@ The default is meant for everyday development:
 
 - **The kernel's own port rules are by port only:** a port in `connect` is reachable on every host. The destination rules narrow that for connections GlassJail sees, but as described above, an approved connection is not a guarantee about where it ends up. That is why the strict policy opens no direct ports.
 - **Programs that ignore the proxy settings can't reach the network.** Most tools honor `HTTPS_PROXY` (curl, git, npm, pip, Go, and many others); those that don't now get a clear refusal instead of an unexplained failure. SSH and database protocols need a `connect` entry for their port.
-- **UDP, including DNS, is not restricted on kernels below Landlock ABI 10.** A program's `connect` on a UDP socket is intercepted and decided, but one that sends packets without connecting first is not, so on those kernels a determined program can still send data over UDP. `glassjail doctor` shows what your kernel covers.
+- **UDP is judged by watching calls, not by the kernel, below Landlock ABI 10.** Both routes are covered — connecting, and sending a datagram that carries its destination — so a refusal is exact. But as with everything decided this way, an *approval* is a statement about what was asked for. On kernels with ABI 10 the kernel enforces UDP ports itself.
 - **Some protections depend on the kernel.** Pathname UNIX sockets can only be restricted on Landlock ABI 9+; below that they are recorded but allowed. Signal and abstract-socket scoping needs ABI 6.
 - **GlassJail can't run inside another GlassJail session.** The kernel allows one supervisor per process tree.
 - **Policy files created by an earlier version** keep the path lists they were created with. `glassjail policy upgrade` lists what later versions added and adds it on request, leaving the rest of the file alone.

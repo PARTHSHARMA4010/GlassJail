@@ -61,16 +61,36 @@ type Instruction struct {
 	K    uint32
 }
 
+// ArgTest narrows a trap to the calls worth looking at, so the rest are
+// allowed without reaching the supervisor. That is what makes intercepting
+// file opens affordable: a build opens thousands of files to read them, and
+// only the writes matter.
+type ArgTest uint8
+
+const (
+	TestAlways  ArgTest = iota // intercept every call
+	TestAnyBits                // intercept when the argument has any of Mask's bits set
+	TestNonZero                // intercept when the argument is not zero, such as a pointer that is set
+)
+
 // Trap names a system call to intercept.
-//
-// With Mask set, only calls whose argument ArgIndex has at least one of
-// those bits set are intercepted; the rest are allowed without reaching the
-// supervisor. That is what makes intercepting file opens affordable: a
-// build opens thousands of files to read them, and only the writes matter.
 type Trap struct {
 	Nr       uint32
-	ArgIndex int    // 0-5; used only when Mask is set
-	Mask     uint32 // tested against the low 32 bits of the argument
+	Test     ArgTest
+	ArgIndex int    // 0-5; used by every test but TestAlways
+	Mask     uint32 // tested against the low 32 bits of the argument, for TestAnyBits
+}
+
+// instructions is how many a trap's check block needs.
+func (t Trap) instructions() int {
+	switch t.Test {
+	case TestAnyBits:
+		return 3
+	case TestNonZero:
+		return 4 // both halves of the argument have to be looked at
+	default:
+		return 0
+	}
 }
 
 // FilterSpec describes which system calls are handed to the supervisor.
@@ -101,19 +121,25 @@ func Build(spec FilterSpec) ([]Instruction, error) {
 		}
 	}
 	for _, t := range spec.Notify {
-		if t.Mask != 0 && (t.ArgIndex < 0 || t.ArgIndex > 5) {
+		if t.Test != TestAlways && (t.ArgIndex < 0 || t.ArgIndex > 5) {
 			return nil, fmt.Errorf("seccomp: argument index %d is out of range", t.ArgIndex)
+		}
+		if t.Test == TestAnyBits && t.Mask == 0 {
+			return nil, fmt.Errorf("seccomp: syscall %d tests for bits but names none", t.Nr)
+		}
+		// A mask without the test that reads it would be quietly ignored,
+		// and every call would be intercepted instead of the few meant.
+		if t.Mask != 0 && t.Test != TestAnyBits {
+			return nil, fmt.Errorf("seccomp: syscall %d names bits to test but its test is %d, not TestAnyBits", t.Nr, t.Test)
 		}
 	}
 
 	// The program is laid out so that every jump goes forward, which is all
 	// classic BPF allows: prologue, one dispatch entry per trap, the
 	// argument checks, then the three verdicts.
-	masked := 0
+	checkSize := 0
 	for _, t := range spec.Notify {
-		if t.Mask != 0 {
-			masked++
-		}
+		checkSize += t.instructions()
 	}
 	prologue := 3
 	if spec.RejectX32 {
@@ -122,7 +148,7 @@ func Build(spec FilterSpec) ([]Instruction, error) {
 	dispatch := prologue
 	// +1 for the jump past the checks, which only forward jumps allow.
 	checks := dispatch + len(spec.Notify) + len(spec.Block) + 1
-	allow := checks + 3*masked
+	allow := checks + checkSize
 	notify, blocked, kill := allow+1, allow+2, allow+3
 
 	prog := make([]Instruction, 0, kill+1)
@@ -150,9 +176,9 @@ func Build(spec FilterSpec) ([]Instruction, error) {
 	for i, t := range spec.Notify {
 		at := dispatch + i
 		target := notify
-		if t.Mask != 0 {
+		if size := t.instructions(); size > 0 {
 			target = check
-			check += 3
+			check += size
 		}
 		prog = append(prog, Instruction{Code: opJeqK, K: t.Nr, Jt: jumpTo(target, at)})
 	}
@@ -162,18 +188,26 @@ func Build(spec FilterSpec) ([]Instruction, error) {
 	}
 	prog = append(prog, Instruction{Code: opJmpA, K: uint32(allow - (checks - 1 + 1))})
 
-	// One check block per masked call: load the argument, keep the bits of
-	// interest, and notify when any of them is set.
+	// One check block per narrowed call, in the same order the dispatch
+	// entries point at them.
 	for _, t := range spec.Notify {
-		if t.Mask == 0 {
-			continue
-		}
 		at := len(prog)
-		prog = append(prog,
-			Instruction{Code: opLdAbsW, K: argOffset(t.ArgIndex)},
-			Instruction{Code: opAndK, K: t.Mask},
-			Instruction{Code: opJeqK, K: 0, Jt: jumpTo(allow, at+2), Jf: jumpTo(notify, at+2)},
-		)
+		switch t.Test {
+		case TestAnyBits:
+			prog = append(prog,
+				Instruction{Code: opLdAbsW, K: argOffset(t.ArgIndex)},
+				Instruction{Code: opAndK, K: t.Mask},
+				Instruction{Code: opJeqK, K: 0, Jt: jumpTo(allow, at+2), Jf: jumpTo(notify, at+2)},
+			)
+		case TestNonZero:
+			// Both halves matter: a pointer can have only its high bits set.
+			prog = append(prog,
+				Instruction{Code: opLdAbsW, K: argOffset(t.ArgIndex)},
+				Instruction{Code: opJeqK, K: 0, Jf: jumpTo(notify, at+1)},
+				Instruction{Code: opLdAbsW, K: argOffset(t.ArgIndex) + 4},
+				Instruction{Code: opJeqK, K: 0, Jt: jumpTo(allow, at+3), Jf: jumpTo(notify, at+3)},
+			)
+		}
 	}
 
 	prog = append(prog,

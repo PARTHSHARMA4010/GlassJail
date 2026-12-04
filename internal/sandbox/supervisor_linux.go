@@ -151,6 +151,7 @@ func Run(opts Options) (int, error) {
 	defer l.Close()
 
 	_, fileCalls := fileTraps()
+	_, sendCalls := sendTraps()
 	served := make(chan error, 1)
 	go func() {
 		served <- l.Serve(func(n *seccomp.Notification) seccomp.Verdict {
@@ -160,6 +161,8 @@ func Run(opts Options) (int, error) {
 				return seccomp.Verdict{Allow: true}
 			case opts.OnConnect != nil && n.Data.Nr == int32(sys.SysConnect):
 				return decideConnect(l, n, opts.OnConnect)
+			case opts.OnConnect != nil && sendCalls[n.Data.Nr]:
+				return decideSend(l, n, opts.OnConnect)
 			default:
 				if call, ok := fileCalls[n.Data.Nr]; ok && opts.OnFile != nil {
 					return decideFile(l, n, call, opts.OnFile)
@@ -220,6 +223,39 @@ func decideConnect(l *seccomp.Listener, n *seccomp.Notification,
 		errno = syscall.EACCES
 	}
 	return seccomp.Verdict{Allow: false, Errno: errno}
+}
+
+// decideSend asks the policy about the destinations a paused datagram
+// carries. A call with none is a plain write to a connected socket, which
+// the connect itself was already judged on. One refused destination
+// refuses the whole call, since the call sends them together.
+func decideSend(l *seccomp.Listener, n *seccomp.Notification,
+	decide func(ConnectAttempt) ConnectVerdict) seccomp.Verdict {
+
+	attempts, err := describeSends(l, n)
+	if err != nil {
+		a := ConnectAttempt{Pid: int(n.Pid), Datagram: true, Err: err}
+		if v := decide(a); v.Allow {
+			return seccomp.Verdict{Allow: true}
+		}
+		return seccomp.Verdict{Allow: false, Errno: syscall.EACCES}
+	}
+
+	refused := seccomp.Verdict{Allow: true}
+	for _, a := range attempts {
+		if !a.Known {
+			continue // a kernel interface, with no destination to judge
+		}
+		a.Datagram = true
+		if v := decide(a); !v.Allow && refused.Allow {
+			errno := v.Errno
+			if errno == 0 {
+				errno = syscall.EACCES
+			}
+			refused = seccomp.Verdict{Allow: false, Errno: errno}
+		}
+	}
+	return refused
 }
 
 // decideFile asks the policy about a paused file operation.

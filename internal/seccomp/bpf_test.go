@@ -84,7 +84,7 @@ func TestBuildDecisions(t *testing.T) {
 func TestBuildArgumentMasks(t *testing.T) {
 	spec := FilterSpec{
 		Arch:   testArch,
-		Notify: []Trap{{Nr: testExecve}, {Nr: testOpenat, ArgIndex: 2, Mask: writeIntent}, {Nr: testUnlink}},
+		Notify: []Trap{{Nr: testExecve}, {Nr: testOpenat, Test: TestAnyBits, ArgIndex: 2, Mask: writeIntent}, {Nr: testUnlink}},
 	}
 	prog, err := Build(spec)
 	if err != nil {
@@ -123,7 +123,7 @@ func TestBuildArgumentMasks(t *testing.T) {
 // Only the low 32 bits of an argument are tested; the flags of every call
 // that carries them fit there.
 func TestBuildMaskIgnoresHighBits(t *testing.T) {
-	prog, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{{Nr: testOpenat, ArgIndex: 2, Mask: oWronly}}})
+	prog, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{{Nr: testOpenat, Test: TestAnyBits, ArgIndex: 2, Mask: oWronly}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,8 +137,8 @@ func TestBuildMaskIgnoresHighBits(t *testing.T) {
 
 func TestBuildMasksOnSeveralArguments(t *testing.T) {
 	prog, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{
-		{Nr: 10, ArgIndex: 0, Mask: 0x1},
-		{Nr: 11, ArgIndex: 5, Mask: 0x2},
+		{Nr: 10, Test: TestAnyBits, ArgIndex: 0, Mask: 0x1},
+		{Nr: 11, Test: TestAnyBits, ArgIndex: 5, Mask: 0x2},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestBuildBlockedCalls(t *testing.T) {
 	prog, err := Build(FilterSpec{
 		Arch:      testArch,
 		RejectX32: true,
-		Notify:    []Trap{{Nr: testExecve}, {Nr: testOpenat, ArgIndex: 2, Mask: writeIntent}},
+		Notify:    []Trap{{Nr: testExecve}, {Nr: testOpenat, Test: TestAnyBits, ArgIndex: 2, Mask: writeIntent}},
 		Block:     []uint32{ioUringSetup, ioUringEnter},
 	})
 	if err != nil {
@@ -202,15 +202,61 @@ func TestBuildBlockedCalls(t *testing.T) {
 	}
 }
 
+// A non-zero test is for a pointer argument that may or may not be set,
+// such as the destination of a datagram: a send on a connected socket
+// passes none and is not worth looking at.
+func TestBuildNonZeroTest(t *testing.T) {
+	const sendto = 206
+	prog, err := Build(FilterSpec{
+		Arch: testArch,
+		Notify: []Trap{
+			{Nr: testExecve},
+			{Nr: sendto, Test: TestNonZero, ArgIndex: 4},
+			{Nr: testOpenat, Test: TestAnyBits, ArgIndex: 2, Mask: writeIntent},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		nr   uint32
+		args []uint64
+		want uint32
+	}{
+		{"no destination", sendto, []uint64{3, 0, 0, 0, 0, 0}, RetAllow},
+		{"destination set", sendto, []uint64{3, 0, 0, 0, 0x7fff1234, 16}, RetUserNotif},
+		{"destination above four gigabytes", sendto, []uint64{3, 0, 0, 0, 1 << 36, 16}, RetUserNotif},
+		{"low word zero, high word set", sendto, []uint64{3, 0, 0, 0, 1 << 32, 16}, RetUserNotif},
+		{"the other traps still work", testExecve, nil, RetUserNotif},
+		{"and the masked one", testOpenat, []uint64{0, 0, oWronly}, RetUserNotif},
+		{"and its allow path", testOpenat, []uint64{0, 0, 0}, RetAllow},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Run(prog, seccompData(tt.nr, testArch, tt.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("action = %#x, want %#x", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildRejectsBadSpecs(t *testing.T) {
 	if _, err := Build(FilterSpec{Arch: testArch}); err == nil {
 		t.Error("empty notify list: want error")
 	}
-	if _, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{{Nr: 1, ArgIndex: 9, Mask: 1}}}); err == nil {
+	if _, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{{Nr: 1, Test: TestAnyBits, ArgIndex: 9, Mask: 1}}}); err == nil {
 		t.Error("argument index out of range: want error")
 	}
 	if _, err := Build(FilterSpec{Arch: testArch, Notify: traps(5), Block: []uint32{5}}); err == nil {
 		t.Error("a call both watched and blocked: want error")
+	}
+	if _, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{{Nr: 1, Test: TestAnyBits, ArgIndex: 0}}}); err == nil {
+		t.Error("a bit test naming no bits: want error")
 	}
 	// A filter so large that its jumps could not reach the verdicts.
 	tooMany := make([]Trap, 300)
@@ -227,7 +273,7 @@ func TestBuildLargestListJumpsCorrectly(t *testing.T) {
 	var list []Trap
 	for i := range 40 {
 		list = append(list, Trap{Nr: uint32(1000 + i)})
-		list = append(list, Trap{Nr: uint32(2000 + i), ArgIndex: 2, Mask: oWronly})
+		list = append(list, Trap{Nr: uint32(2000 + i), Test: TestAnyBits, ArgIndex: 2, Mask: oWronly})
 	}
 	prog, err := Build(FilterSpec{Arch: testArch, RejectX32: true, Notify: list})
 	if err != nil {

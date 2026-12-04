@@ -156,6 +156,10 @@ type ConnectAttempt struct {
 	Addr     netip.AddrPort // the destination, for network sockets
 	UnixPath string         // the destination, for local sockets
 	Abstract bool           // a local socket with a name rather than a path
+	// Datagram is true when the destination came with a message rather
+	// than from a connect, which is how a process can reach the network
+	// without connecting first.
+	Datagram bool
 	// Known is false for kernel interfaces such as netlink, which carry no
 	// destination. Those are always allowed and never recorded.
 	Known bool
@@ -168,7 +172,7 @@ type ConnectAttempt struct {
 func (a ConnectAttempt) Event(v ConnectVerdict) ConnectEvent {
 	e := ConnectEvent{
 		Time: time.Now().UTC(), Kind: KindConnect, Pid: a.Pid,
-		UnixPath: a.UnixPath, Abstract: a.Abstract,
+		UnixPath: a.UnixPath, Abstract: a.Abstract, Datagram: a.Datagram,
 		Decision: DecisionDeny, Reason: v.Reason,
 	}
 	if v.Allow {
@@ -213,6 +217,7 @@ type ConnectEvent struct {
 	Port     int       `json:"port,omitempty"`
 	UnixPath string    `json:"unix_path,omitempty"` // for local sockets
 	Abstract bool      `json:"abstract,omitempty"`
+	Datagram bool      `json:"datagram,omitempty"` // the destination came with a message, not a connect
 	Decision string    `json:"decision"`
 	Reason   string    `json:"reason,omitempty"`
 	Err      string    `json:"error,omitempty"`
@@ -234,7 +239,11 @@ func (e ConnectEvent) Target() string {
 
 // String renders the event as one readable line.
 func (e ConnectEvent) String() string {
-	line := fmt.Sprintf("direct %-5s %s", e.Decision, e.Target())
+	how := "direct"
+	if e.Datagram {
+		how = "datagram"
+	}
+	line := fmt.Sprintf("%s %-5s %s", how, e.Decision, e.Target())
 	if e.Reason != "" {
 		line += ": " + e.Reason
 	}

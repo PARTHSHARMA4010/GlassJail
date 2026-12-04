@@ -218,6 +218,31 @@ func TestStaticAssets(t *testing.T) {
 	if resp := get(t, s, "/sessions/20261204-120000-aaaa", nil); resp.StatusCode != http.StatusOK {
 		t.Errorf("unknown path: status = %d, want 200", resp.StatusCode)
 	}
+
+	// A path that tries to climb out of the built files must not reach the
+	// filesystem; it falls back to the page like any other unknown path.
+	for _, path := range []string{
+		"/../../../../etc/passwd",
+		"/..%2f..%2fetc%2fpasswd",
+		"/assets/../../../../etc/hostname",
+		"//etc/passwd",
+	} {
+		resp := get(t, s, path, nil)
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode == http.StatusOK && !strings.Contains(string(body), "GlassJail") {
+			t.Errorf("%s served something that is not the dashboard: %q", path, firstLine(string(body)))
+		}
+		if strings.Contains(string(body), "root:") {
+			t.Errorf("%s served a system file", path)
+		}
+	}
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 // TestPageLoadsWithoutBeingBlocked covers two faults that left the

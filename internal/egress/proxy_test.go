@@ -411,6 +411,27 @@ func TestMalformedRequests(t *testing.T) {
 	}
 }
 
+// A request aimed at the proxy itself would loop, so it is refused.
+func TestProxyRefusesItself(t *testing.T) {
+	addr, _ := startProxy(t, Config{
+		Rules: mustRules(t, []string{"*:*"}, nil, "deny"), AllowPrivate: true,
+	})
+	_, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, _, _ := connectVia(t, addr, "127.0.0.1:"+portText, "")
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body(t, resp), "this proxy") {
+		t.Errorf("status = %d, want 403 naming the proxy itself", resp.StatusCode)
+	}
+	// Another port on loopback is still reachable when private
+	// destinations are permitted.
+	port := echoServer(t)
+	if resp, _, _ := connectVia(t, addr, fmt.Sprintf("127.0.0.1:%d", port), ""); resp.StatusCode != 200 {
+		t.Errorf("another loopback port: status = %d, want 200", resp.StatusCode)
+	}
+}
+
 func TestIsLocal(t *testing.T) {
 	for addr, want := range map[string]bool{
 		"127.0.0.1": true, "::1": true, "10.0.0.1": true, "172.16.5.4": true, "192.168.1.1": true,

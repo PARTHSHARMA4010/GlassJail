@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -50,6 +51,8 @@ func runHelper(spec string) int {
 		if c, err = net.DialTimeout("unix", arg, 5*time.Second); err == nil {
 			c.Close()
 		}
+	case "sendto", "sendmsg", "sendmmsg", "sendconnected":
+		err = sendDatagram(op, arg)
 	case "iouring":
 		// Report the error the kernel gives, so the test can tell a
 		// refusal from whatever this kernel would normally answer.
@@ -127,6 +130,68 @@ func helper(t *testing.T, walls *Walls, spec string) runResult {
 	// The race detector otherwise sleeps a second before every exit.
 	env := []string{helperEnv + "=" + spec, "GORACE=atexit_sleep_ms=0"}
 	return runWith(t, Options{Argv: []string{exe}, Env: env, Walls: walls})
+}
+
+// sendDatagram sends one datagram to addr by the named route, so each way
+// of carrying a destination can be exercised.
+func sendDatagram(how, addr string) error {
+	dest, err := net.ResolveUDPAddr("udp", addr)
+	if err != nil {
+		return err
+	}
+	sa := &syscall.SockaddrInet4{Port: dest.Port}
+	copy(sa.Addr[:], dest.IP.To4())
+
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	payload := []byte("hello")
+
+	switch how {
+	case "sendto":
+		return syscall.Sendto(fd, payload, 0, sa)
+	case "sendmsg":
+		return syscall.Sendmsg(fd, payload, nil, sa, 0)
+	case "sendmmsg":
+		// Go has no wrapper, so the call is made directly with one message.
+		rawAddr, addrLen, err := sockaddrBytes(sa)
+		if err != nil {
+			return err
+		}
+		iov := syscall.Iovec{Base: &payload[0], Len: uint64(len(payload))}
+		type mmsghdr struct {
+			Hdr syscall.Msghdr
+			Len uint32
+		}
+		var m mmsghdr
+		m.Hdr.Name = &rawAddr[0]
+		m.Hdr.Namelen = addrLen
+		m.Hdr.Iov = &iov
+		m.Hdr.Iovlen = 1
+		_, _, errno := syscall.Syscall6(uintptr(sys.SysSendmmsg), uintptr(fd),
+			uintptr(unsafe.Pointer(&m)), 1, 0, 0, 0)
+		if errno != 0 {
+			return errno
+		}
+		return nil
+	default: // sendconnected: no destination travels with the message
+		if err := syscall.Connect(fd, sa); err != nil {
+			return err
+		}
+		_, err := syscall.Write(fd, payload)
+		return err
+	}
+}
+
+// sockaddrBytes renders an address the way the kernel expects it.
+func sockaddrBytes(sa *syscall.SockaddrInet4) ([]byte, uint32, error) {
+	raw := make([]byte, sizeInet)
+	binary.LittleEndian.PutUint16(raw[0:], afInet)
+	binary.BigEndian.PutUint16(raw[2:], uint16(sa.Port))
+	copy(raw[4:8], sa.Addr[:])
+	return raw, sizeInet, nil
 }
 
 // echoServer starts a loopback server that accepts and closes, and returns

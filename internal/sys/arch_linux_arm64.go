@@ -8,6 +8,11 @@ const (
 	SysWaitid   = 95
 	SysConnect  = 203
 
+	// Datagram sends, which can carry a destination without a connect.
+	SysSendto   = 206
+	SysSendmsg  = 211
+	SysSendmmsg = 269
+
 	// File operations that can change what a path holds. This
 	// architecture has no legacy calls without a directory descriptor.
 	SysOpenat    = 56

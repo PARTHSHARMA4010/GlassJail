@@ -53,6 +53,7 @@ type Proxy struct {
 	srv    *http.Server
 	rp     *httputil.ReverseProxy
 	nextID atomic.Uint64
+	self   atomic.Pointer[netip.AddrPort] // the proxy's own address, once it is serving
 
 	mu     sync.Mutex
 	tunnel map[net.Conn]struct{}
@@ -96,6 +97,9 @@ func New(cfg Config) *Proxy {
 
 // Serve accepts connections on ln until Close.
 func (p *Proxy) Serve(ln net.Listener) error {
+	if addr, err := netip.ParseAddrPort(ln.Addr().String()); err == nil {
+		p.self.Store(&addr)
+	}
 	err := p.srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -336,6 +340,15 @@ func (p *Proxy) dialUpstream(ctx context.Context, host string, port int) (net.Co
 		var err error
 		if addrs, err = p.cfg.Lookup(ctx, host); err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", host, err)
+		}
+	}
+	// Never dial the proxy itself: a request aimed at it would loop, each
+	// round using another pair of connections.
+	if self := p.self.Load(); self != nil && self.Port() == uint16(port) {
+		for _, a := range addrs {
+			if a.Unmap() == self.Addr().Unmap() {
+				return nil, &blockedError{"the destination is this proxy"}
+			}
 		}
 	}
 	var usable []netip.Addr

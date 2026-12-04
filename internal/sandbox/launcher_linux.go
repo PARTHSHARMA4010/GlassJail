@@ -142,6 +142,10 @@ func filterSpec(watchConnections, watchFiles bool) seccomp.FilterSpec {
 	notify := []seccomp.Trap{{Nr: sys.SysExecve}, {Nr: sys.SysExecveat}}
 	if watchConnections {
 		notify = append(notify, seccomp.Trap{Nr: sys.SysConnect})
+		// A datagram can carry its own destination, so watching connect
+		// alone would leave a way round it.
+		sends, _ := sendTraps()
+		notify = append(notify, sends...)
 	}
 	if watchFiles {
 		traps, _ := fileTraps()

@@ -76,6 +76,10 @@ turns any skip into a failure).
 | D40 | Refused file operations are always recorded; allowed changes are recorded up to 20,000 per session, then counted. Reports list refusals in full and summarise allowed changes by directory | A build changes tens of thousands of files, and that list is not worth its size, while every refusal is |
 | D41 | While anything is watched, the three `io_uring` calls are refused with ENOSYS | io_uring carries out file and network work without it passing through a seccomp filter, so everything that works by watching calls could be walked around by asking io_uring instead. ENOSYS is what libraries check for before falling back to ordinary calls, so refusing with it breaks nothing |
 | D42 | `policy upgrade` lists the entries later versions added to the built-in policy and adds them on request, leaving everything else in the file alone | A policy file keeps whatever it was created with, so one written before the name-lookup fix or protected paths quietly lacks them |
+| D43 | Datagram sends (`sendto`, `sendmsg`, `sendmmsg`) are watched alongside `connect`, and their destinations go through the same decision. `sendto` is narrowed in the kernel to calls that carry a destination | Watching `connect` alone left name lookups as a way out, since a datagram carries its own destination. Measured first: a session makes a handful of these against hundreds of file opens, so the cost is nil |
+| D44 | `Build` refuses a trap that names bits to test without the test that reads them | That exact mistake shipped: the file traps kept their mask but lost the test when the test field was added, so every file open was intercepted and loading a shared library failed. The check turns that class of error into a build failure |
+| D45 | A trap's own decision function re-checks what the kernel filter was supposed to narrow (a read-only open is allowed outright) | A filter mistake then costs speed rather than breaking every program that loads a library |
+| D46 | The proxy refuses to connect to itself | A request aimed at the proxy would loop, each round consuming another pair of connections |
 
 ## Milestones
 
@@ -240,11 +244,12 @@ Done:
 - [x] **A bypass found and closed** (D41): io_uring would have let a process do file and network work without any of it passing through the filter, which would have made the two features above beside the point. Verified against the running kernel by a test
 - [x] **I11:** `policy upgrade` (D42)
 
+- [x] **I3:** datagram sends watched (D43), so name lookups are no longer a way round the proxy. Measured before building: these calls are rare, unlike file opens
+- [x] **Security review pass.** Checked: file modes on everything written (0600 for events, reports, tokens, the trust store; 0700 for session directories), that the watcher token and recordings are unreachable under the default policy, that the dashboard refuses paths climbing out of its built files (test added), that the proxy cannot be aimed at itself (D46, fixed), and that a nested seccomp filter cannot weaken ours (it can only narrow, since lower action values win). Documented: `allow_private` also lets the command reach loopback services through the proxy
+
 Remaining:
 
-- [ ] **I3 (partly closed):** a `connect` on a UDP socket is now decided, but packets sent without connecting are not. Intercept `sendto`/`sendmsg` as well, behind a policy option, since it is a far hotter call than `connect`
 - [ ] **I6/I16:** decisions about paths and hosts inside the walls are not a hard boundary (D30, D37). Supervisor-side emulation would make them one
-- [ ] Security review pass over the whole surface
 
 ### M7 Intent vs reality
 
@@ -264,7 +269,7 @@ Remaining:
 |---|---|---|---|
 | I1 | Go module proxy unreachable from the current development network | Blocks third-party Go libraries | Resolved in practice: the Go side is standard library only (D14), and the dashboard's npm registry is reachable. Revisit only if a Go dependency becomes necessary |
 | I2 | ~~Policy file format~~ | | Resolved: JSON (D10) |
-| I3 | Current kernels expose Landlock ABI 8: no pathname-UNIX-socket (ABI 9) or UDP (ABI 10) rules | Partly closed by D30: a `connect` on a UDP socket is decided, and local sockets are recorded. Packets sent without connecting first are still unrestricted on these kernels | Documented in POLICY.md "Limits". Landlock rules switch on automatically on newer kernels. Remaining: intercept `sendto`/`sendmsg` behind an option (it is a much hotter call) |
+| I3 | ~~Landlock ABI 8 has no UDP or pathname-socket rules~~ | | Resolved for UDP: both routes are watched (D30, D43), with the usual caveat that an approval is not a hard boundary (I16). Local sockets are recorded, and ABI 9 kernels restrict them in the kernel |
 | I4 | ~~Leftover processes~~ | | Resolved: D13 |
 | I5 | License not chosen | Release | Decide before v1.0 |
 | I6 | The kernel's port rules are per port, for every host | Narrowed by D30: direct connections are now judged per host, but an approval is not a hard boundary, so a port in `connect` remains reachable on any host by a determined program | Strict policy opens no direct ports. Documented. Supervisor-side emulation would make it a boundary |
@@ -323,3 +328,12 @@ Remaining:
   a file, rather than by a test failing. Added `policy upgrade` (D42), which
   closes I11. Two items remain in M6: `sendto` interception and a security
   review pass.
+- **2026-12-05 (night):** datagram sends watched (D43), which closes I3 and
+  with it name lookups as a route round the proxy. Measuring first showed
+  these calls are rare, so the cost is nil — the opposite of file opens.
+  Introducing the argument-test field broke the file traps, which lost their
+  test and so intercepted every file open; shared libraries stopped loading.
+  Caught by writing a test for the filter GlassJail actually installs rather
+  than small examples, then made impossible to repeat (D44) and harmless if
+  it ever happens again (D45). Security review pass done; one fix (D46) and
+  one documented caveat came out of it. Only I6/I16 remain in M6.
