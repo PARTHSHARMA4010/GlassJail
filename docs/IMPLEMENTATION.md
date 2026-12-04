@@ -69,6 +69,11 @@ turns any skip into a failure).
 | D33 | Connections through the proxy and connections opened directly are counted separately in reports, even to the same destination | They say different things about what the command did, and merging them made the record ambiguous |
 | D34 | Tool profiles (`policy init -profile`) contain only what the tool was observed to ask for, each with a note saying what was run to check it. Nothing is included on the strength of documentation | A profile that is wrong is worse than no profile: it either breaks the tool or grants more than needed |
 | D35 | `policy suggest` reads a session's refusals and offers them as rules, with `-apply` to add them | The general answer to "what does this tool need?" for anything without a profile, and it is evidence rather than guesswork |
+| D36 | The kernel filter can test a system call's arguments, not just its number. File opens are intercepted only when their flags mean a change | Without it, every file a build reads would round-trip to the supervisor. With it, watching file changes costs about 7% on a full rebuild instead of being unusable |
+| D37 | `filesystem.protect` names paths that may not change even inside a writable directory, enforced by intercepting the calls that change a file: open-for-write, create, delete, rename, link, truncate, and mkdir, on both the legacy and the directory-descriptor forms | Landlock rules only grant access, so the walls cannot express "this directory, except that file" — and files such as git hooks or `.envrc` run on the user's machine later, outside the sandbox |
+| D38 | Paths are resolved through symbolic links before being matched against the protected list | Otherwise a link planted next to a protected file would be a way around it |
+| D39 | The syscall-number table is checked against the running kernel by a test that calls each one and requires something other than ENOSYS | The numbers differ per architecture and are easy to get wrong; CI then verifies both |
+| D40 | Refused file operations are always recorded; allowed changes are recorded up to 20,000 per session, then counted. Reports list refusals in full and summarise allowed changes by directory | A build changes tens of thousands of files, and that list is not worth its size, while every refusal is |
 
 ## Milestones
 
@@ -226,15 +231,16 @@ Done:
 - [x] Proxy password removed in favour of caller identity (D32), after finding that npm cannot use one
 - [x] Reports and the dashboard show direct connections and local sockets, counted separately from proxied ones (D33)
 
+- [x] **Protected paths and file visibility** (D36-D40): `filesystem.protect` refuses changes to paths that run later on the user's machine, which the kernel's allowlist cannot express. Argument tests in the kernel filter keep it affordable
+- [x] Fuzzing for the policy parser and the destination-pattern parser; both survived roughly 28 million inputs with no failure
+- [x] Benchmarks, published in POLICY.md: full Go rebuild 4.63 s unsandboxed, 4.64 s inside the walls, 4.94 s with file watching (about 7%); `git status` unchanged
+
 Remaining:
 
 - [ ] **I3 (partly closed):** a `connect` on a UDP socket is now decided, but packets sent without connecting are not. Intercept `sendto`/`sendmsg` as well, behind a policy option, since it is a far hotter call than `connect`
 - [ ] **I6:** per-host decisions for direct TCP are in place but are not a hard boundary (D30). Supervisor-side emulation would make them one
-- [ ] File-write events and protected paths inside the project (moved from M4)
 - [ ] Additional hard-blocked system calls
 - [ ] **I11:** `policy upgrade` to bring an older policy file up to the current defaults
-- [ ] Fuzz the policy parser and the destination-pattern parser
-- [ ] Benchmarks on real workloads; publish the overhead (`git status` under the walls measured the same as without, 0.02-0.03 s)
 - [ ] Security review pass over the whole surface
 
 ### M7 Intent vs reality
@@ -267,7 +273,8 @@ Remaining:
 | I12 | A browser screenshot of a live dashboard cannot be taken with a plain headless run: the open event stream means the page never reports itself finished | Only affects capturing images for documentation | Screenshots come from a saved report carrying the live session's own data. Use a devtools-driven capture if live images are ever needed |
 | I13 | The dashboard has no automated browser test; its rendering is checked by hand with screenshots, and only its data and inlining are covered by Go tests | A rendering fault could reach a release | Add a headless browser check in CI if the dashboard keeps growing |
 | I14 | The Gemini CLI requires credentials before it makes any request, so its destinations could not be recorded | No verified profile for it | Noted in AGENTS.md with the method to work it out using your own credentials |
-| I15 | Recording every connection attempt is noisy: one request can try every address a name resolves to (one `curl` produced 28 events) | Large recordings on busy sessions; reports list raw addresses when no proxy is used | Live output shows each destination once; reports group with counts. Revisit if recordings grow unreasonably |
+| I15 | Recording every connection attempt is noisy: one request can try every address a name resolves to (one `curl` produced 28 events) | Large recordings on busy sessions; reports list raw addresses when no proxy is used | Live output shows each destination once; reports group with counts. Allowed file changes are capped at 20,000 per session (D40) |
+| I16 | Protection for paths inside the walls is not proof against a program built to defeat it: the path is read from the calling process's memory, which it could change immediately afterwards | A deliberate escape remains possible for paths inside a writable directory; paths outside the walls are refused by the kernel regardless | Stated plainly in POLICY.md. Supervisor-side emulation would close it, alongside I6 |
 
 ## Log
 
@@ -298,3 +305,12 @@ Remaining:
   Verified profiles for Claude Code, npm, and git, plus `policy suggest` for
   everything else. Four tracked issues closed (I8, I10, and partly I3 and I6),
   three new ones recorded (I14, I15, and the pre-existing I13 reclassified).
+- **2026-12-05 (later still):** protected paths and file visibility (D36-D40).
+  The kernel filter now tests call arguments, which is what makes watching
+  file changes cost about 7% instead of being unusable; without it every file
+  a build reads would round-trip. Files that run later on the user's machine
+  (git hooks, `.envrc`, editor task files) are protected by default, including
+  against symlinks, renames and deletes. The syscall table is checked against
+  the running kernel rather than trusted. Both parsers fuzzed. Benchmarks
+  published. One new issue recorded (I16: this protection is not proof against
+  a program built to defeat it).

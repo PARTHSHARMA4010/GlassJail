@@ -21,6 +21,16 @@ $ GITHUB_TOKEN=ghp_... glassjail run -q -- env | grep -c TOKEN
 0
 ```
 
+**Files that would run later are protected,** even inside the project the command may otherwise write:
+
+```console
+$ glassjail run -- sh -c 'echo bad > .git/hooks/pre-commit'
+glassjail: file [62393] deny write /tmp/project/.git/hooks/pre-commit: the policy protects /tmp/project/.git/hooks
+sh: 1: cannot create .git/hooks/pre-commit: Permission denied
+```
+
+A git hook fires on your next commit; `.envrc` runs when you enter the directory. The kernel's walls cannot express "this directory, except that file", so GlassJail watches the calls that change a file — and only those that mean to write, which costs about 7% on a full rebuild and nothing when nothing is protected.
+
 - **The walls** limit where the command may read, write, and run programs, and which network destinations it may reach.
 - **The policy** is a [JSON file](docs/POLICY.md) in your project. It is only used once you have approved its exact content, so the command can't loosen its own walls.
 - **When the command ends,** any background processes it left running are stopped.

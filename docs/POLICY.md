@@ -20,7 +20,8 @@ work around it.
   "filesystem": {
     "read":    ["/etc", "~/.gitconfig"],
     "write":   [".", "/tmp"],
-    "execute": ["/usr", "/bin", "."]
+    "execute": ["/usr", "/bin", "."],
+    "protect": [".git/hooks", ".envrc"]
   },
   "network": {
     "connect": [],
@@ -43,6 +44,7 @@ work around it.
 | `filesystem.read` | Read files and list directories |
 | `filesystem.write` | Also create, modify, rename, and delete. Implies read |
 | `filesystem.execute` | Also run programs. Implies read |
+| `filesystem.protect` | Paths that may not be changed, even where writing is otherwise allowed. See below |
 | `network` | Omit to leave the network unrestricted. When present, direct TCP is limited to the ports in `connect` and `bind` (`bind: [0]` allows ephemeral ports). Needs Landlock ABI 4 |
 | `network.proxy` | Route web traffic through GlassJail's egress proxy; see below |
 | `env.pass` | Variables passed through. A trailing `*` matches a prefix. Every other variable is removed |
@@ -56,6 +58,45 @@ Rules for paths:
 - Standard devices (`/dev/null`, `/dev/tty`, `/dev/pts`, ...) are always available.
 
 Unknown fields are errors, so a typo can't silently weaken a policy.
+
+## Protecting paths inside the project
+
+A command needs to write to its project, and that includes files which run
+on your machine later, outside the sandbox: a git hook fires on your next
+commit, `.envrc` runs when you enter the directory, an editor task file runs
+when you press a key. Granting the project and hoping is not enough.
+
+The kernel's walls cannot express this. Landlock rules only ever *grant*
+access, so there is no way to say "this directory, except that file". So the
+paths in `protect` are enforced by intercepting the calls that change a
+file:
+
+```console
+$ glassjail run -- sh -c 'echo bad > .git/hooks/pre-commit'
+glassjail: file [62393] deny write /tmp/project/.git/hooks/pre-commit: the policy protects /tmp/project/.git/hooks
+sh: 1: cannot create .git/hooks/pre-commit: Permission denied
+```
+
+Writing, creating, deleting, renaming onto, linking to, and truncating a
+protected path are all refused, and so is reaching one through a symbolic
+link. Reading is unaffected.
+
+The built-in policy protects `.git/hooks`, `.git/config`, `.envrc`,
+`.vscode/tasks.json`, and `.vscode/launch.json`. Set `protect` to `[]` to
+turn the whole mechanism off.
+
+**What it costs.** Read-only opens are filtered out inside the kernel, so
+the thousands of files a build reads never reach GlassJail. Only calls that
+mean to change something are inspected. Measured on a full Go rebuild of
+this project (4.63 s unsandboxed): 4.64 s inside the walls with `protect`
+empty, and 4.94 s with it set — about 7%.
+
+**What it does not do.** A refusal is exact: the call never runs. But the
+path is read from the calling process's memory, and a program could change
+it immediately afterwards, so this protects against a program that writes
+where it should not, rather than one built to defeat the check. Paths
+*outside* the walls are a different matter: those the kernel refuses
+outright.
 
 ## Network control
 
@@ -189,6 +230,7 @@ The default is meant for everyday development:
 - System directories, `~/.local/bin`, and `~/.local/lib` are readable and executable.
 - A few config files (`~/.gitconfig`, `~/.config/git`, `~/.config/go`) and the system's DNS settings are readable.
 - **Everything else in your home directory is invisible**, including SSH keys, cloud credentials, desktop keyrings, browser profiles, shell history, other projects, and token files such as `~/.npmrc` or `~/.netrc`. A test pins this list.
+- Files inside the project that would run later are protected (see above).
 - Environment variables are reduced to an allowlist, so tokens such as `GITHUB_TOKEN` don't reach the command.
 - The network is unrestricted. For per-destination control, use `glassjail policy init -strict`.
 

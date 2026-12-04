@@ -24,6 +24,7 @@ case they fail.
 | Create or start the VM | `make vm` |
 | Shell inside the VM (same path as the checkout) | `make vm-shell` |
 | Full test suite inside the VM | `make test-vm` |
+| Fuzz a parser | `go test -run xxx -fuzz FuzzParse ./internal/policy/` (or `./internal/hostrule/`) |
 | Build the dashboard | `make web` |
 | Build everything | `make all` |
 | Check kernel support | `go run ./cmd/glassjail doctor` (inside Linux) |
