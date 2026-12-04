@@ -3,6 +3,7 @@ package intent
 import (
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -47,9 +48,8 @@ func TestTrackerSpans(t *testing.T) {
 		t.Error("nothing should be open once both have ended")
 	}
 
-	calls := tr.Calls()
-	if len(calls) != 2 || calls[0].Ended.IsZero() || calls[1].Ended.IsZero() {
-		t.Errorf("calls = %+v, want two finished", calls)
+	if open := tr.Open(); len(open) != 0 {
+		t.Errorf("open = %+v, want nothing open", open)
 	}
 }
 
@@ -78,16 +78,14 @@ func TestTrackerBoundsOpenCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A command that only ever announces starts must not grow the list
-	// without end; the record of every call is still kept.
-	tr.mu.Lock()
-	open := len(tr.open)
-	tr.mu.Unlock()
-	if open > maxOpen {
+	// A command that only ever announces starts must not grow the
+	// supervisor's memory; every announcement is in the session record
+	// regardless, which is where reports read them from.
+	if open := len(tr.Open()); open > maxOpen {
 		t.Errorf("%d calls left open, more than the %d bound", open, maxOpen)
 	}
-	if len(tr.Calls()) != maxOpen*3 {
-		t.Errorf("%d calls recorded, want all of them", len(tr.Calls()))
+	if !tr.Announced() {
+		t.Error("Announced() = false after announcing")
 	}
 }
 
@@ -182,8 +180,10 @@ func TestListenerReceivesAnnouncements(t *testing.T) {
 		t.Errorf("nonsense produced an event: %+v", e)
 	case <-time.After(300 * time.Millisecond):
 	}
-	if len(tracker.Calls()) != 1 {
-		t.Errorf("%d calls recorded, want the one real call", len(tracker.Calls()))
+	// Nothing was counted as a call: the next real one is still the second.
+	call, err := tracker.Apply(Announcement{Phase: PhaseStart, Tool: "Read"}, time.Now())
+	if err != nil || call.Seq != 2 {
+		t.Errorf("next call = %+v, %v; want the second call", call, err)
 	}
 
 	// Sending to a socket that is gone fails rather than hanging.
@@ -196,5 +196,50 @@ func TestListenerReceivesAnnouncements(t *testing.T) {
 func TestSendRejectsBadAnnouncements(t *testing.T) {
 	if err := Send("/nonexistent", Announcement{Phase: "nope"}); err == nil {
 		t.Error("an invalid announcement should be refused before any socket work")
+	}
+}
+
+// Close waits for Serve to finish with what it is holding. A caller closes
+// the socket before the record the events go to, so an announcement still
+// in the socket buffer cannot arrive after that record is closed.
+func TestCloseWaitsForServe(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "gj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	l, err := Listen(dir, "closewait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker := NewTracker()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var handled atomic.Int32
+	go func() {
+		l.Serve(tracker, func(Event) {
+			if handled.Add(1) == 1 {
+				close(started)
+				<-release // hold the event, as a slow recorder would
+			}
+		})
+	}()
+	if err := Send(l.Path(), Announcement{Phase: PhaseStart, Tool: "Read"}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+
+	closed := make(chan struct{})
+	go func() { l.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while Serve was still handling an announcement")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return after Serve finished")
 	}
 }

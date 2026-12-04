@@ -7,13 +7,14 @@ import "github.com/PARTHSHARMA4010/GlassJail/internal/approve"
 // The proxy is reachable on loopback without a password, because requiring
 // one breaks common toolchains: npm, for one, does not send proxy
 // credentials. Instead the proxy identifies the caller and serves only
-// processes inside the sandbox. A process outside it gains nothing from the
-// proxy anyway, since it already has the network to itself.
+// processes inside the sandbox, so a password would protect little that
+// this does not.
 type Caller struct {
 	Pid int
 	Cmd string
-	// Known is false when the owning process could not be determined, in
-	// which case the connection is served and the uncertainty recorded.
+	// Known is false when the owning process could not be determined. Such
+	// a caller is refused, with the refusal recorded: the check means
+	// nothing if not being able to answer it counts as a yes.
 	Known bool
 	// InSandbox is true when the process descends from the supervisor.
 	InSandbox bool

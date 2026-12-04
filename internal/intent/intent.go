@@ -82,11 +82,15 @@ func (c Call) Label() string {
 // only ever announces starts cannot grow the list without end.
 const maxOpen = 64
 
-// Tracker holds the announced calls and which are open. It is safe for
-// concurrent use.
+// Tracker holds the calls that are open. It is safe for concurrent use.
+//
+// It deliberately keeps no history: every announcement is recorded in the
+// session log, which is where reports read them from, so holding the whole
+// list here would only let a command inside the sandbox grow the
+// supervisor's memory by announcing in a loop. What is kept is bounded by
+// maxOpen.
 type Tracker struct {
 	mu      sync.Mutex
-	calls   []*Call
 	open    []*Call // most recently started last
 	nextSeq int
 	// OnChange is called after each announcement, for a live view.
@@ -107,7 +111,6 @@ func (t *Tracker) Apply(a Announcement, now time.Time) (*Call, error) {
 	case PhaseStart:
 		t.nextSeq++
 		call = &Call{Seq: t.nextSeq, ID: a.ID, Tool: a.Tool, Detail: a.Detail, Started: now}
-		t.calls = append(t.calls, call)
 		t.open = append(t.open, call)
 		if len(t.open) > maxOpen {
 			// Drop the oldest unfinished call rather than keep them all.
@@ -149,12 +152,12 @@ func (t *Tracker) Current() *Call {
 	return &call
 }
 
-// Calls returns every announced call, in the order announced.
-func (t *Tracker) Calls() []Call {
+// Open returns the calls that have started and not finished, oldest first.
+func (t *Tracker) Open() []Call {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	out := make([]Call, len(t.calls))
-	for i, c := range t.calls {
+	out := make([]Call, len(t.open))
+	for i, c := range t.open {
 		out[i] = *c
 	}
 	return out
@@ -165,7 +168,7 @@ func (t *Tracker) Calls() []Call {
 func (t *Tracker) Announced() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return len(t.calls) > 0
+	return t.nextSeq > 0
 }
 
 // Event is the record of an announcement, kept alongside the session's

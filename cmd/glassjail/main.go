@@ -4,12 +4,31 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
 )
 
+// version is stamped at build time by the release workflow; a build from
+// source says so plainly rather than claiming a release number.
 var version = "dev"
+
+// versionLine describes this build for `glassjail version` and the session
+// record.
+func versionLine() string {
+	v := version
+	if v == "dev" {
+		if info, ok := debug.ReadBuildInfo(); ok {
+			for _, s := range info.Settings {
+				if s.Key == "vcs.revision" && len(s.Value) >= 12 {
+					return "dev (" + s.Value[:12] + ")"
+				}
+			}
+		}
+	}
+	return v
+}
 
 const usage = `glassjail: see and control everything your AI coding agent does
 
@@ -25,12 +44,13 @@ Usage:
   glassjail report [session]
                        summarize what a session did (default: the last one)
                        -html file writes a shareable single-file report
-  glassjail policy init|trust|forget|show
+  glassjail policy init|trust|forget|show|profiles|suggest|upgrade
                        create, approve, or inspect a project's policy
   glassjail doctor     report which sandbox protections this kernel supports
   glassjail version    print the version
 
-Run 'glassjail run -h' or 'glassjail policy -h' for details.
+A command that takes a session accepts its ID, a unique prefix of one, or
+"last" (the default). Run 'glassjail <command> -h' for its flags.
 `
 
 func main() {
@@ -58,7 +78,7 @@ func main() {
 	case "doctor":
 		os.Exit(doctor(os.Stdout, kernel.Probe()))
 	case "version", "--version":
-		fmt.Println("glassjail", version)
+		fmt.Println("glassjail", versionLine())
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:

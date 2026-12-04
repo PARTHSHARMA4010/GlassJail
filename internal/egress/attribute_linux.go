@@ -19,9 +19,9 @@ const maxCmdLen = 120
 // /proc/net/tcp to a socket a process holds open, and reports whether it
 // descends from supervisor (that is, whether it is inside the sandbox).
 //
-// It is best effort: a caller it cannot identify is reported with Known
-// false, and the proxy then serves the connection and records that it could
-// not tell who asked.
+// A caller it cannot identify is reported with Known false, and the proxy
+// refuses it: the check is only worth having if not being able to answer
+// the question counts as no.
 func IdentifyCaller(client, proxyAddr netip.AddrPort, supervisor int) Caller {
 	inode := socketInode(client, proxyAddr)
 	if inode == "" {
@@ -37,15 +37,6 @@ func IdentifyCaller(client, proxyAddr netip.AddrPort, supervisor int) Caller {
 		Known:     true,
 		InSandbox: descends(pid, supervisor),
 	}
-}
-
-// ProcessFor names the process behind a connection, for approval prompts.
-func ProcessFor(client, proxyAddr netip.AddrPort) *Caller {
-	c := IdentifyCaller(client, proxyAddr, 0)
-	if !c.Known {
-		return nil
-	}
-	return &c
 }
 
 // processHoldingSocket finds the process with the given socket open.

@@ -117,15 +117,67 @@ func TestTimeoutDenies(t *testing.T) {
 	}
 }
 
-func TestContextCancel(t *testing.T) {
+// A caller that gives up takes its prompt with it. Leaving the prompt
+// behind showed the user a question nobody was waiting for, and the next
+// request for the same destination joined it and inherited what was left of
+// its timer — so it could be refused "with no answer in time" a moment
+// after appearing.
+func TestContextCancelWithdrawsThePrompt(t *testing.T) {
 	b := NewBroker(time.Minute)
 	ctx, cancel := context.WithCancel(context.Background())
 	errc := make(chan error, 1)
+	var withdrawn = make(chan string, 1)
+	_, unsub := b.Subscribe(func(Request) {}, func(_ Request, _ Answer, by string) {
+		select {
+		case withdrawn <- by:
+		default:
+		}
+	})
+	defer unsub()
+
 	go func() { _, _, err := b.Ask(ctx, req("a.test")); errc <- err }()
 	waitPending(t, b, 1)
 	cancel()
 	if err := <-errc; err != context.Canceled {
 		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if by := <-withdrawn; by != ByAbandoned {
+		t.Errorf("watchers were told %q, want %q", by, ByAbandoned)
+	}
+	if got := waitPending(t, b, 0); len(got) != 0 {
+		t.Errorf("%d requests still pending after the caller gave up", len(got))
+	}
+}
+
+// Two callers share one prompt, so one of them giving up must not take the
+// question away from the other.
+func TestOneCallerLeavingKeepsThePromptForTheRest(t *testing.T) {
+	b := NewBroker(time.Minute)
+	stay := make(chan Answer, 1)
+	go func() { a, _, _ := b.Ask(context.Background(), req("a.test")); stay <- a }()
+	waitPending(t, b, 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	leaving := make(chan error, 1)
+	go func() { _, _, err := b.Ask(ctx, req("a.test")); leaving <- err }()
+	// Let the second caller join the prompt before it gives up.
+	for i := 0; i < 100; i++ {
+		if b.waiting(Key{"a.test", 443}) == 2 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if err := <-leaving; err != context.Canceled {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	pend := waitPending(t, b, 1)
+	if len(pend) != 1 {
+		t.Fatalf("%d requests pending, want the one the first caller is waiting for", len(pend))
+	}
+	b.Respond(pend[0].ID, Answer{Allow: true, Scope: ScopeOnce})
+	if a := <-stay; !a.Allow {
+		t.Error("the caller that stayed did not get its answer")
 	}
 }
 

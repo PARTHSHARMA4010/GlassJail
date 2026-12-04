@@ -90,6 +90,14 @@ func TestRealFilterDecisions(t *testing.T) {
 				wantBypass = seccomp.RetBlock
 			}
 			check("io_uring_setup", wantBypass, sys.SysIoUringSetup)
+
+			// openat2's flags are in memory, not a register, so it is
+			// refused rather than judged — but only where files matter.
+			wantOpenat2 := seccomp.RetAllow
+			if mode.files {
+				wantOpenat2 = seccomp.RetBlock
+			}
+			check("openat2", wantOpenat2, sys.SysOpenat2)
 		})
 	}
 }

@@ -39,7 +39,6 @@ func TestFileSyscallNumbers(t *testing.T) {
 		args []uintptr
 	}{
 		{sys.SysOpenat, []uintptr{badFD, p, 0, 0}},
-		{sys.SysOpenat2, []uintptr{badFD, p, 0, 0}},
 		{sys.SysUnlinkat, []uintptr{badFD, p, 0}},
 		{sys.SysRenameat, []uintptr{badFD, p, badFD, p}},
 		{sys.SysRenameat2, []uintptr{badFD, p, badFD, p, 0}},
@@ -254,6 +253,60 @@ func TestIoUringIsRefusedWhileWatching(t *testing.T) {
 	if r.code == int(syscall.ENOSYS) {
 		t.Errorf("with nothing watched, io_uring was refused anyway; it should behave as outside (errno %d)", available)
 	}
+}
+
+// openat2 is the one call whose open flags live in memory the calling
+// process can change after they are read, so a decision made from them
+// cannot be sound. It is refused while files are watched, with the error a
+// kernel too old to have it gives — the one its callers check for before
+// falling back to openat, which the filter can judge from a register.
+func TestOpenat2IsRefusedWhileWatchingFiles(t *testing.T) {
+	kerneltest.Require(t, kernel.Probe().SeccompNotif, "seccomp user-notify")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "f.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if errno := openat2Errno(path); errno == syscall.ENOSYS {
+		t.Skip("this kernel has no openat2")
+	}
+
+	helper := func(opts Options) int {
+		opts.Argv = []string{exe}
+		opts.Env = []string{helperEnv + "=openat2:" + path, "GORACE=atexit_sleep_ms=0"}
+		return runWith(t, opts).code
+	}
+	if code := helper(Options{OnFile: func(FileOp) FileVerdict { return FileVerdict{Allow: true} }}); code != int(syscall.ENOSYS) {
+		t.Errorf("while watching files: errno %d, want ENOSYS (%d)", code, syscall.ENOSYS)
+	}
+	// Watching connections says nothing about file flags, and nothing
+	// watched leaves the call alone entirely.
+	if code := helper(Options{OnConnect: func(ConnectAttempt) ConnectVerdict { return ConnectVerdict{Allow: true} }}); code == int(syscall.ENOSYS) {
+		t.Error("openat2 was refused while only connections were watched")
+	}
+	if code := helper(Options{}); code == int(syscall.ENOSYS) {
+		t.Error("openat2 was refused with nothing watched")
+	}
+}
+
+// openat2Errno opens path read-only with openat2 and returns the error,
+// which is ENOSYS on a kernel that does not have the call.
+func openat2Errno(path string) syscall.Errno {
+	p, err := syscall.BytePtrFromString(path)
+	if err != nil {
+		return syscall.EINVAL
+	}
+	how := struct{ flags, mode, resolve uint64 }{}
+	dirfd := atFDCWD
+	fd, _, errno := syscall.Syscall6(uintptr(sys.SysOpenat2), uintptr(dirfd),
+		uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&how)), unsafe.Sizeof(how), 0, 0)
+	if errno == 0 {
+		syscall.Close(int(fd))
+	}
+	return errno
 }
 
 // ioUringSetupErrno calls io_uring_setup with arguments that cannot

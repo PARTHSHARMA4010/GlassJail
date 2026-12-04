@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,10 +38,12 @@ func TestToWallsMergesAccessPerPath(t *testing.T) {
 
 // testGuarded places GlassJail's state under home. Only the locations
 // matter; nothing is created.
+// testGuarded mirrors defaultGuarded, symlink resolution included: on macOS
+// a temporary directory already reaches through one (/var -> /private/var).
 func testGuarded(home string) guarded {
 	return guarded{
-		trustDir:    filepath.Join(home, ".config", "glassjail"),
-		sessionsDir: filepath.Join(home, ".local", "state", "glassjail", "sessions"),
+		trustDir:    policy.Canonicalize(filepath.Join(home, ".config", "glassjail")),
+		sessionsDir: policy.Canonicalize(filepath.Join(home, ".local", "state", "glassjail", "sessions")),
 	}
 }
 
@@ -69,6 +72,29 @@ func TestResolveSetupProtectsGlassJailState(t *testing.T) {
 			}
 		})
 	}
+
+	// A dotfiles layout: the config directory is a symbolic link, so a
+	// policy can grant write access to GlassJail's trust store by a name
+	// that does not look like it. Comparing unresolved paths missed this,
+	// and a command could then approve its own policy changes.
+	t.Run("through a symbolic link", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		if err := os.MkdirAll(filepath.Join(home, "dotfiles", "config", "glassjail"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(home, "dotfiles", "config"), filepath.Join(home, ".config")); err != nil {
+			t.Fatal(err)
+		}
+		pol, err := policy.Parse([]byte(`{"version":1,"filesystem":{"write":["~/dotfiles"]}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = resolveSetup(pol, policy.Source{Path: "/p/.glassjail.json"}, t.TempDir(), testGuarded(home))
+		if err == nil || !strings.Contains(err.Error(), "trusted policies") {
+			t.Errorf("err = %v, want a refusal mentioning trusted policies", err)
+		}
+	})
 
 	s, err := setupWith(t, `{"version":1,"filesystem":{"read":["~"]}}`)
 	if err != nil {

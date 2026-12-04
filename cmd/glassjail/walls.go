@@ -37,7 +37,13 @@ func defaultGuarded() (guarded, *policy.TrustStore, *record.Store, error) {
 	if err != nil {
 		return guarded{}, nil, nil, err
 	}
-	return guarded{trustDir: trust.Dir(), sessionsDir: sessions.Dir}, trust, sessions, nil
+	// Both sides of the comparisons below are symlink-free, or a dotfiles
+	// layout (~/.config -> ~/dotfiles/config) would let a policy grant
+	// write access to GlassJail's own state without the guard noticing.
+	return guarded{
+		trustDir:    policy.Canonicalize(trust.Dir()),
+		sessionsDir: policy.Canonicalize(sessions.Dir),
+	}, trust, sessions, nil
 }
 
 // loadSetup selects, verifies, and resolves the policy for project.
@@ -50,6 +56,7 @@ func loadSetup(explicit, project string, trust *policy.TrustStore, g guarded) (*
 }
 
 func resolveSetup(pol *policy.Policy, src policy.Source, project string, g guarded) (*setup, error) {
+	project = policy.Canonicalize(project)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
@@ -58,6 +65,9 @@ func resolveSetup(pol *policy.Policy, src policy.Source, project string, g guard
 	if err != nil {
 		return nil, err
 	}
+	// From here on these paths are compared against ones the kernel has
+	// already resolved for us, so they have to be spelled the same way.
+	res.Canonicalize()
 	refuse := func(path, what, risk string) error {
 		hint := ""
 		if path == project {

@@ -81,8 +81,10 @@ type FileOp struct {
 	OtherPath     string
 	OtherResolved string
 	Flags         uint32 // open flags, where the call has them
-	// ReadOnly marks a call that turned out not to change anything after
-	// all, which only openat2 can do, since its flags are not an argument.
+	// ReadOnly marks a call whose flags turn out not to change anything
+	// after all. The kernel filter already tests those flags, so this
+	// should never be true; checking it again means a mistake in the
+	// filter costs speed rather than refusing every library load.
 	ReadOnly bool
 	// Err is set when the operation could not be read, which leaves
 	// nothing to judge.

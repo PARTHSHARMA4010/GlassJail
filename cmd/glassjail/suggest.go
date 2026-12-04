@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/policy"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
@@ -62,15 +63,15 @@ func policySuggest(w io.Writer, args []string) int {
 		if d.Direct {
 			// A refused direct connection is a port the tool wants to
 			// reach without the proxy, such as a database.
-			if !slices.Contains(direct, d.Host) {
-				direct = append(direct, fmt.Sprintf("%s:%d", d.Host, d.Port))
+			if dest := withPort(d.Host, d.Port); !slices.Contains(direct, dest) {
+				direct = append(direct, dest)
 			}
 			ports[uint16(d.Port)] = true
 			continue
 		}
 		pattern := d.Host
 		if d.Port != 80 && d.Port != 443 {
-			pattern += ":" + strconv.Itoa(d.Port)
+			pattern = withPort(d.Host, d.Port)
 		}
 		if !slices.Contains(proxied, pattern) {
 			proxied = append(proxied, pattern)
@@ -144,4 +145,13 @@ func applySuggestions(w io.Writer, sess *record.Session, proxied []string) int {
 	}
 	fmt.Fprintf(w, "Updated and approved %s\n", sess.Policy)
 	return 0
+}
+
+// withPort writes a destination as a policy pattern. An IPv6 address needs
+// brackets before it can carry a port, as in a URL.
+func withPort(host string, port int) string {
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return host + ":" + strconv.Itoa(port)
 }

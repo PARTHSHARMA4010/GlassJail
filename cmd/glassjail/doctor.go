@@ -26,8 +26,14 @@ func doctor(w io.Writer, f kernel.Features) int {
 		fmt.Fprintf(w, "  Yama ptrace_scope  %d\n", f.PtraceScope)
 	}
 
-	fmt.Fprintln(w, "\nProtections")
+	fmt.Fprintln(w, "\nEnforced by the kernel")
 	printProtections(w, f, "  ")
+
+	fmt.Fprintln(w, "\nDecided by watching system calls")
+	for _, watch := range kernel.Watched(f) {
+		fmt.Fprintf(w, "  · %-40s (%s)\n", watch.Name, watch.Note)
+	}
+	fmt.Fprintln(w, "  A refusal is exact. An approval says what was asked for, not what follows.")
 
 	if f.LandlockABI < 1 || !f.SeccompNotif {
 		fmt.Fprintln(w, "\nCore protections are missing; GlassJail cannot sandbox agents on this system.")

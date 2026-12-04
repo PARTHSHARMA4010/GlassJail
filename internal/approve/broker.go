@@ -76,9 +76,10 @@ func (a Answer) Reason() string {
 
 // Outcome of a resolved request, beyond the answer itself.
 const (
-	ByUser    = "answered"
-	ByTimeout = "timed out"
-	BySession = "earlier answer"
+	ByUser      = "answered"
+	ByTimeout   = "timed out"
+	BySession   = "earlier answer"
+	ByAbandoned = "the program stopped waiting"
 )
 
 type pending struct {
@@ -87,6 +88,11 @@ type pending struct {
 	answer Answer
 	by     string
 	timer  *time.Timer
+	// waiters is how many callers are waiting on this prompt. The last one
+	// to give up withdraws it: a prompt nobody is behind would otherwise
+	// stay on screen until it timed out, and the next request for the same
+	// destination would join it and inherit what was left of its timer.
+	waiters int
 }
 
 type subscriber struct {
@@ -147,6 +153,8 @@ func (b *Broker) Ask(ctx context.Context, req Request) (Answer, string, error) {
 		b.byKey[key], b.byID[req.ID] = p, p
 		notify = b.snapshotSubs()
 	}
+	p.waiters++
+	id := p.req.ID
 	b.mu.Unlock()
 
 	for _, s := range notify {
@@ -156,8 +164,29 @@ func (b *Broker) Ask(ctx context.Context, req Request) (Answer, string, error) {
 	case <-p.done:
 		return p.answer, p.by, nil
 	case <-ctx.Done():
+		b.abandon(id)
 		return Answer{}, "", ctx.Err()
 	}
+}
+
+// abandon records that one caller has stopped waiting, and withdraws the
+// prompt once nobody is behind it.
+func (b *Broker) abandon(id uint64) {
+	b.mu.Lock()
+	p, ok := b.byID[id]
+	if !ok {
+		b.mu.Unlock() // already answered
+		return
+	}
+	p.waiters--
+	if p.waiters > 0 {
+		b.mu.Unlock() // somebody else is still waiting for this answer
+		return
+	}
+	a := Answer{Allow: false, Scope: ScopeOnce}
+	subs := b.takeLocked(p, a, ByAbandoned)
+	b.mu.Unlock()
+	announce(p, subs)
 }
 
 // Respond answers a pending request. It reports false if the request was
@@ -173,21 +202,43 @@ func (b *Broker) resolve(id uint64, a Answer, by string) bool {
 		b.mu.Unlock()
 		return false
 	}
+	subs := b.takeLocked(p, a, by)
+	b.mu.Unlock()
+	announce(p, subs)
+	return true
+}
+
+// takeLocked settles a pending request and removes it, so no later caller
+// can join a prompt that is already decided. b.mu must be held.
+func (b *Broker) takeLocked(p *pending, a Answer, by string) []subscriber {
 	p.timer.Stop()
-	delete(b.byID, id)
+	delete(b.byID, p.req.ID)
 	delete(b.byKey, p.req.Key())
 	if a.Scope == ScopeSession || a.Scope == ScopeAlways {
 		b.decisions[p.req.Key()] = a.Allow
 	}
 	p.answer, p.by = a, by
-	subs := b.snapshotSubs()
-	b.mu.Unlock()
+	return b.snapshotSubs()
+}
 
+// announce wakes the callers waiting on a settled request and tells the
+// watchers it is gone. It runs outside the lock: the callbacks are other
+// people's code.
+func announce(p *pending, subs []subscriber) {
 	close(p.done)
 	for _, s := range subs {
-		s.onResolved(p.req, a, by)
+		s.onResolved(p.req, p.answer, p.by)
 	}
-	return true
+}
+
+// waiting is how many callers are waiting on the prompt for key, for tests.
+func (b *Broker) waiting(key Key) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if p, ok := b.byKey[key]; ok {
+		return p.waiters
+	}
+	return 0
 }
 
 // Lookup returns a pending request by ID.

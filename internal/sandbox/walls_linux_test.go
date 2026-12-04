@@ -58,6 +58,8 @@ func runHelper(spec string) int {
 		// refusal from whatever this kernel would normally answer.
 		_, _, errno := syscall.Syscall(uintptr(sys.SysIoUringSetup), 1, 0, 0)
 		return int(errno)
+	case "openat2":
+		return int(openat2Errno(arg))
 	case "delete":
 		err = os.Remove(arg)
 	case "rename":

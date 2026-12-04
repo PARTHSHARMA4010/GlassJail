@@ -367,3 +367,46 @@ func TestCanonicalAllowsMissingFile(t *testing.T) {
 		t.Errorf("Canonical = %s, want %s", got, want)
 	}
 }
+
+// Policy paths are compared against paths the kernel has already resolved,
+// so they have to be spelled the same way. A project or a cache directory
+// reached through a symbolic link is ordinary, and comparing the
+// unresolved spelling refused changes the policy means to allow.
+func TestCanonicalize(t *testing.T) {
+	dir, err := os.MkdirTemp("", "gj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	dir, err = filepath.EvalSymlinks(dir) // the temp dir may itself be a link
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(dir, "disk", "project")
+	if err := os.MkdirAll(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "project")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct{ in, want string }{
+		{link, real},
+		{filepath.Join(link, "src", "main.go"), filepath.Join(real, "src", "main.go")}, // not created yet
+		{real, real},
+		{filepath.Join(dir, "nothing", "here"), filepath.Join(dir, "nothing", "here")},
+		{"/this-path-does-not-exist", "/this-path-does-not-exist"},
+	}
+	for _, tt := range tests {
+		if got := Canonicalize(tt.in); got != tt.want {
+			t.Errorf("Canonicalize(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+
+	r := &Resolved{Write: []string{link}, Protect: []string{filepath.Join(link, ".git")}}
+	r.Canonicalize()
+	if r.Write[0] != real || r.Protect[0] != filepath.Join(real, ".git") {
+		t.Errorf("Resolved.Canonicalize left %q / %q", r.Write, r.Protect)
+	}
+}

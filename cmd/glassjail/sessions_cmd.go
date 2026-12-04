@@ -18,6 +18,13 @@ import (
 func sessionsCmd(w io.Writer, args []string) int {
 	fs := flag.NewFlagSet("sessions", flag.ContinueOnError)
 	limit := fs.Int("n", 20, "show at most `n` sessions (0: all)")
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), "Usage: glassjail sessions [flags]\n\n"+
+			"Lists recorded sessions, newest first. The recordings live in\n"+
+			"~/.local/state/glassjail and no policy can let a sandboxed command\n"+
+			"change them.\n\n")
+		fs.PrintDefaults()
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -116,7 +123,7 @@ func reportCmd(w io.Writer, args []string) int {
 // dashboard's own page with the session's data inlined, so it opens
 // anywhere with no server.
 func writeHTMLReport(stdout io.Writer, path string, summary *report.Summary) int {
-	page := ui.Page{Summary: summary, Version: version}
+	page := ui.Page{Summary: summary, Version: versionLine()}
 	if path == "-" {
 		if err := report.WriteHTML(stdout, ui.Assets(), page); err != nil {
 			errorf("%v", err)

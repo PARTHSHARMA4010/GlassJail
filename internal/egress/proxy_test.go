@@ -193,7 +193,8 @@ func TestDeniedByRule(t *testing.T) {
 
 // The proxy needs no password, because requiring one breaks common
 // toolchains. Instead it serves only processes it identifies as being
-// inside the sandbox, and serves callers it cannot identify.
+// inside the sandbox; anything else, including a caller it cannot name, is
+// refused and the refusal recorded.
 func TestOnlySandboxedCallersAreServed(t *testing.T) {
 	port := echoServer(t)
 	target := fmt.Sprintf("echo.test:%d", port)
@@ -218,7 +219,7 @@ func TestOnlySandboxedCallersAreServed(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden {
 			t.Errorf("status = %d, want 403", resp.StatusCode)
 		}
-		if msg := body(t, resp); !strings.Contains(msg, "only the command it is sandboxing") {
+		if msg := body(t, resp); !strings.Contains(msg, "only the command GlassJail is sandboxing") {
 			t.Errorf("message = %q", msg)
 		}
 	})
@@ -226,9 +227,28 @@ func TestOnlySandboxedCallersAreServed(t *testing.T) {
 	t.Run("caller that cannot be identified", func(t *testing.T) {
 		cfg := rules()
 		cfg.Identify = func(netip.AddrPort) Caller { return Caller{} }
+		addr, log := startProxy(t, cfg)
+		resp, _, _ := connectVia(t, addr, target, "")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("status = %d, want 403", resp.StatusCode)
+		}
+		if msg := body(t, resp); !strings.Contains(msg, "could not tell which process") {
+			t.Errorf("message = %q", msg)
+		}
+		events := log.all()
+		if len(events) != 1 || events[0].Decision != DecisionDeny ||
+			!strings.Contains(events[0].Reason, "could not tell which process") {
+			t.Errorf("events = %+v, want one recorded refusal", events)
+		}
+	})
+
+	// Without a way to identify callers at all there is nothing to check,
+	// and refusing everything would leave the command with no network.
+	t.Run("no way to identify callers", func(t *testing.T) {
+		cfg := rules()
 		addr, _ := startProxy(t, cfg)
 		if resp, _, _ := connectVia(t, addr, target, ""); resp.StatusCode != 200 {
-			t.Errorf("status = %d, want 200: an unidentified caller is still served", resp.StatusCode)
+			t.Errorf("status = %d, want 200", resp.StatusCode)
 		}
 	})
 
@@ -443,4 +463,42 @@ func TestIsLocal(t *testing.T) {
 			t.Errorf("isLocal(%s) = %v, want %v", addr, got, want)
 		}
 	}
+}
+
+// A tunnel reports the bytes it moved when it ends, on its own goroutine.
+// Close has to wait for that, or the caller is free to close the record the
+// event was going to be written to.
+func TestCloseWaitsForEventsInFlight(t *testing.T) {
+	port := echoServer(t)
+	log := &eventLog{}
+	p := New(Config{
+		Rules:        mustRules(t, []string{"echo.test:*"}, nil, "deny"),
+		AllowPrivate: true,
+		Lookup: func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		},
+		OnEvent: log.add,
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go p.Serve(ln)
+
+	resp, c, _ := connectVia(t, ln.Addr().String(), fmt.Sprintf("echo.test:%d", port), "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if _, err := c.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	log.waitFor(t, KindNet, "echo.test") // the tunnel is open and recorded
+
+	p.Close()
+	for _, e := range log.all() {
+		if e.Kind == KindNetEnd {
+			return
+		}
+	}
+	t.Errorf("Close returned before the tunnel's end event was recorded; events: %+v", log.all())
 }

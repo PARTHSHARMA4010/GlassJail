@@ -270,9 +270,15 @@ func TestListen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 || info.Mode()&os.ModeSocket == 0 {
 		t.Errorf("socket = %v, %v; want a private socket", info, err)
+	}
+	// Closing the listener leaves the socket file alone: the session
+	// removes it by its real name, because a long path is bound through a
+	// descriptor whose number is reused once released.
+	ln.Close()
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("after Close the socket file is gone: %v", err)
 	}
 }
 
@@ -313,4 +319,76 @@ func TestLongPaths(t *testing.T) {
 	if m := next(t, c); m.Type != TypeHello {
 		t.Errorf("first message = %+v, want hello", m)
 	}
+}
+
+// Close can run before Serve has started, when a session fails between
+// creating the listener and serving it. The listener must still be closed:
+// it holds a descriptor for the life of the process otherwise.
+func TestCloseBeforeServeClosesTheListener(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "gj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ln, err := Listen(filepath.Join(dir, "c.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(Config{})
+	s.Close()
+	if err := s.Serve(ln); err != nil {
+		t.Errorf("Serve after Close = %v, want nil", err)
+	}
+	if err := ln.Close(); err == nil {
+		t.Error("the listener was still open after Serve returned")
+	}
+}
+
+// An answer can lose a race with the timeout, or with another watcher,
+// after the rule it asked for has already been written to the policy file.
+// Saying nothing would leave the impression that the connection was
+// allowed, when it was refused.
+func TestAnswerThatDecidedNothingSaysSo(t *testing.T) {
+	var saved []string
+	var mu sync.Mutex
+	var f *fixture
+	resolveFirst := func(k approve.Key, _ bool) error {
+		mu.Lock()
+		saved = append(saved, k.String())
+		mu.Unlock()
+		// The prompt expires while the answer is being saved: this is the
+		// window between looking the request up and responding to it.
+		pending, unsub := f.broker.Subscribe(func(approve.Request) {}, func(approve.Request, approve.Answer, string) {})
+		unsub()
+		for _, r := range pending {
+			f.broker.Respond(r.ID, approve.Answer{Allow: false, Scope: approve.ScopeOnce})
+		}
+		return nil
+	}
+	f = start(t, func(cfg *Config) { cfg.Persist = resolveFirst })
+	c := f.dial(t)
+	next(t, c) // hello
+
+	got := ask(f.broker, "raced.test")
+	m := next(t, c)
+	if m.Type != TypeRequest {
+		t.Fatalf("message = %+v, want a request", m)
+	}
+	c.Answer(m.Request.ID, true, approve.ScopeAlways)
+	if a := <-got; a.Allow {
+		t.Error("the connection was allowed, although the prompt had already expired")
+	}
+	for {
+		if n := next(t, c); n.Type == TypeNote {
+			if !strings.Contains(n.Text, "did not decide it") || !strings.Contains(n.Text, "saved to the policy") {
+				t.Errorf("note = %q", n.Text)
+			}
+			break
+		}
+	}
+	mu.Lock()
+	if len(saved) != 1 {
+		t.Errorf("persisted = %q, want the rule the answer asked for", saved)
+	}
+	mu.Unlock()
 }

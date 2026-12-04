@@ -8,6 +8,3 @@ import "net/netip"
 func IdentifyCaller(client, proxyAddr netip.AddrPort, supervisor int) Caller {
 	return Caller{}
 }
-
-// ProcessFor cannot name the caller outside Linux.
-func ProcessFor(client, proxyAddr netip.AddrPort) *Caller { return nil }

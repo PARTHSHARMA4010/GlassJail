@@ -272,8 +272,10 @@ func decideFile(l *seccomp.Listener, n *seccomp.Notification, call fileSyscall,
 	if err != nil {
 		op.Err = err
 	} else if op.ReadOnly {
-		// openat2 carries its flags in memory rather than an argument, so
-		// the kernel filter could not tell this one was harmless.
+		// The filter tests the flags in the kernel, so a read-only open
+		// should not arrive here at all; allowing it is the safe answer if
+		// one does. The flags come from a register, which the calling
+		// process cannot change while the call is paused.
 		return seccomp.Verdict{Allow: true}
 	}
 

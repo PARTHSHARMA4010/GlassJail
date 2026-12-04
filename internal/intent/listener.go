@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -19,6 +20,10 @@ type Listener struct {
 	conn *net.UnixConn
 	path string
 	dir  string
+
+	serving  sync.WaitGroup // Serve, while it is running
+	closed   sync.Once
+	closeErr error
 }
 
 // Listen creates the socket in its own directory under dir. The directory
@@ -58,17 +63,25 @@ func (l *Listener) Path() string { return l.path }
 // Dir is the directory to grant in the walls.
 func (l *Listener) Dir() string { return l.dir }
 
-// Close stops listening and removes the socket.
+// Close stops listening, waits for Serve to finish with the announcement it
+// is holding, and removes the socket. Closing before whatever Serve writes
+// its events to is what keeps a late announcement from arriving after the
+// record is closed. It is safe to call more than once.
 func (l *Listener) Close() error {
-	err := l.conn.Close()
-	os.RemoveAll(l.dir)
-	return err
+	l.closed.Do(func() {
+		l.closeErr = l.conn.Close()
+		l.serving.Wait()
+		os.RemoveAll(l.dir)
+	})
+	return l.closeErr
 }
 
 // Serve reads announcements until Close, applying each to the tracker and
 // passing the record to onEvent. Announcements that do not make sense are
 // dropped: they come from inside the sandbox and are not to be trusted.
 func (l *Listener) Serve(tracker *Tracker, onEvent func(Event)) {
+	l.serving.Add(1)
+	defer l.serving.Done()
 	buf := make([]byte, MaxAnnouncement)
 	for {
 		n, err := l.conn.Read(buf)

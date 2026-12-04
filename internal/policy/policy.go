@@ -278,6 +278,45 @@ func (p *Policy) Resolve(ctx Context) (*Resolved, error) {
 	return r, nil
 }
 
+// Canonicalize resolves symbolic links in every path, in place. Resolve
+// only expands names; this is the step that touches the filesystem, so a
+// caller does it once, after resolving, and before anything compares these
+// paths against the ones the kernel reports.
+func (r *Resolved) Canonicalize() {
+	for _, list := range [][]string{r.Read, r.Write, r.Execute, r.Protect} {
+		for i := range list {
+			list[i] = Canonicalize(list[i])
+		}
+	}
+}
+
+// Canonicalize resolves symbolic links in path as far as the filesystem
+// goes, keeping any trailing part that does not exist yet.
+//
+// Resolved paths are compared as strings against paths the kernel has
+// already resolved for us, so the two have to be spelled the same way.
+// Reaching a project or a cache directory through a symbolic link is
+// ordinary — a home directory on another disk, a dotfiles layout — and
+// comparing the unresolved spelling would refuse changes the policy means
+// to allow, and miss protected paths it means to refuse.
+//
+// A path that cannot be resolved at all (it does not exist, or a directory
+// along the way cannot be read) is returned unchanged.
+func Canonicalize(path string) string {
+	rest := ""
+	for p := filepath.Clean(path); ; {
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(resolved, rest)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Clean(path)
+		}
+		rest = filepath.Join(filepath.Base(p), rest)
+		p = parent
+	}
+}
+
 // ExpandPath makes a policy path absolute in ctx.
 func ExpandPath(path string, ctx Context) string {
 	switch {

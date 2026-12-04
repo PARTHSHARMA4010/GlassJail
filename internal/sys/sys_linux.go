@@ -35,6 +35,18 @@ var BypassSyscalls = []uint32{
 	SysIoUringRegister,
 }
 
+// FileBypassSyscalls are refused while file operations are watched.
+//
+// openat2 is the only call that keeps its open flags in memory rather than
+// in a register. A decision made by reading them is not sound: the kernel
+// reads the struct again when the call is allowed to continue, and another
+// thread can change it in between — so a call that showed itself as a
+// harmless read could become a write to a protected path, with nothing
+// recorded. Registers cannot be changed that way, so every other call's
+// flags can be trusted. Refused with the error a kernel too old to have it
+// gives, which is what its callers check for before falling back to openat.
+var FileBypassSyscalls = []uint32{SysOpenat2}
+
 const (
 	SysCloseRange = 436
 

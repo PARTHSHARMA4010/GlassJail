@@ -22,7 +22,7 @@ func TestParseProcAddr(t *testing.T) {
 	}
 }
 
-func TestProcessForFindsOwnConnection(t *testing.T) {
+func TestIdentifyCallerFindsOwnConnection(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -42,11 +42,20 @@ func TestProcessForFindsOwnConnection(t *testing.T) {
 
 	client := netip.MustParseAddrPort(c.LocalAddr().String())
 	server := netip.MustParseAddrPort(ln.Addr().String())
-	proc := ProcessFor(client, server)
-	if proc == nil || proc.Pid != os.Getpid() || !strings.Contains(proc.Cmd, "egress.test") {
-		t.Errorf("ProcessFor = %+v, want this test process (pid %d)", proc, os.Getpid())
+	// This process is its own caller, so naming it as the supervisor is
+	// how the test says "inside the sandbox".
+	caller := IdentifyCaller(client, server, os.Getpid())
+	if !caller.Known || caller.Pid != os.Getpid() || !strings.Contains(caller.Cmd, "egress.test") {
+		t.Errorf("IdentifyCaller = %+v, want this test process (pid %d)", caller, os.Getpid())
 	}
-	if other := ProcessFor(netip.MustParseAddrPort("127.0.0.1:1"), server); other != nil {
-		t.Errorf("ProcessFor for an unknown connection = %+v, want nil", other)
+	if !caller.InSandbox {
+		t.Error("a caller descending from the named supervisor should be inside the sandbox")
+	}
+	// With an unrelated supervisor, the same caller is outside it.
+	if outside := IdentifyCaller(client, server, 999999); !outside.Known || outside.InSandbox {
+		t.Errorf("with an unrelated supervisor: %+v, want known but outside", outside)
+	}
+	if unknown := IdentifyCaller(netip.MustParseAddrPort("127.0.0.1:1"), server, os.Getpid()); unknown.Known {
+		t.Errorf("an unknown connection = %+v, want not known", unknown)
 	}
 }

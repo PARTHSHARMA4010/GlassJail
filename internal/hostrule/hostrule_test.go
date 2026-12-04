@@ -6,7 +6,8 @@ func TestParseRejects(t *testing.T) {
 	for _, s := range []string{
 		"", " ", "a b", "http://example.com", "user@example.com", "example.com/path",
 		"example.com:0", "example.com:70000", "example.com:http", "*.com", "*.*.example.com",
-		"exa$mple.com", "a..b", ".example.com", "例え.jp", "[::1]:443",
+		"exa$mple.com", "a..b", ".example.com", "例え.jp",
+		"[::1", "[::1]x", "[::1]:0", "[not-an-address]", "::1:notaport",
 	} {
 		if _, err := Parse(s); err == nil {
 			t.Errorf("Parse(%q) succeeded, want error", s)
@@ -40,8 +41,20 @@ func TestMatches(t *testing.T) {
 		{"*:*", "anything.test", 22, true},
 		{"10.0.0.5", "10.0.0.5", 443, true},
 		{"10.0.0.5", "10.0.0.6", 443, false},
-		{"*.0.0.1", "127.0.0.1", 443, false}, // wildcards never match IP addresses
-		{"*", "127.0.0.1", 443, true},
+		{"*.0.0.1", "127.0.0.1", 443, false}, // a "*." pattern never matches an address
+		{"*", "127.0.0.1", 443, true},        // but "any host" includes addresses
+		{"example.com", "127.0.0.1", 443, false},
+		// An address is matched as an address, in any of its spellings.
+		{"2001:db8::1", "2001:db8::1", 443, true},
+		{"2001:db8::1", "2001:0db8:0000:0000:0000:0000:0000:0001", 443, true},
+		{"2001:db8::1", "2001:db8::2", 443, false},
+		{"2001:db8::1", "2001:db8::1", 22, false},
+		{"[2001:db8::1]:22", "2001:db8::1", 22, true},
+		{"[2001:db8::1]:*", "2001:db8::1", 5432, true},
+		{"[::1]:443", "::1", 443, true},
+		{"::ffff:10.0.0.5", "10.0.0.5", 443, true}, // the same address, mapped
+		{"10.0.0.5", "::ffff:10.0.0.5", 443, true},
+		{"2001:db8::1", "example.com", 443, false},
 	}
 	for _, tt := range tests {
 		p, err := Parse(tt.pattern)

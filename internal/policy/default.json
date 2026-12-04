@@ -39,6 +39,7 @@
       "/lib64",
       "/opt",
       "/tmp",
+      "~/go/bin",
       "~/.local/bin",
       "~/.local/lib",
       "~/.rustup"

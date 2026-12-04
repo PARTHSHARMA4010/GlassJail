@@ -63,7 +63,7 @@ func runCmd(args []string) int {
 	features := kernel.Probe()
 	cwd, _ := os.Getwd()
 	now := time.Now().UTC()
-	sess := record.Session{ID: record.NewID(now), Started: now, Version: version, Argv: argv, Dir: cwd, Kernel: features.Release}
+	sess := record.Session{ID: record.NewID(now), Started: now, Version: versionLine(), Argv: argv, Dir: cwd, Kernel: features.Release}
 
 	opts := sandbox.Options{Argv: argv}
 	var setup *setup
@@ -162,16 +162,32 @@ func runCmd(args []string) int {
 	// GlassJail's own helper, which an agent runs to announce a tool call,
 	// is left out of the record: it is not something the agent did.
 	self, _ := os.Executable()
+	// Recording stops when the session is finished. Everything that emits
+	// events is shut down before that happens, so this is a safety net
+	// rather than the mechanism: an event that still arrives is counted and
+	// reported instead of failing against a closed file.
+	var recMu sync.Mutex
+	recDone := false
+	recLate := 0
+	storeEvent := func(ev any) {
+		recMu.Lock()
+		defer recMu.Unlock()
+		switch {
+		case rec == nil:
+		case recDone:
+			recLate++
+		default:
+			if err := rec.Record(ev); err != nil {
+				errorf("record event: %v", err)
+			}
+		}
+	}
 	emit := func(ev any) {
 		if e, ok := ev.(sandbox.Event); ok && self != "" && e.Resolved == self {
 			return
 		}
 		ev = attribute(ev, tracker)
-		if rec != nil {
-			if err := rec.Record(ev); err != nil {
-				errorf("record event: %v", err)
-			}
-		}
+		storeEvent(ev)
 		ns.publish(ev)
 		emitMu.Lock()
 		defer emitMu.Unlock()
@@ -212,14 +228,30 @@ func runCmd(args []string) int {
 		}
 	}
 
+	// finish closes the session's record. Everything that emits events has
+	// to be stopped first: the proxy reports the bytes a tunnel moved when
+	// it ends, and an announcement can still be sitting in the socket.
 	finish := func(code int) int {
+		if announcements != nil {
+			announcements.Close()
+		}
+		if ns != nil {
+			ns.stop()
+		}
 		if rec == nil {
 			return code
 		}
+		recMu.Lock()
+		recDone = true
 		final, err := rec.Finish(code)
+		late := recLate
+		recMu.Unlock()
 		if err != nil {
 			errorf("finish recording: %v", err)
 			return code
+		}
+		if late > 0 {
+			errorf("warning: %d events arrived after the record was closed and were not saved", late)
 		}
 		say("session %s recorded (%d events): glassjail report %s", final.ID, final.Events, final.ID)
 		return code
@@ -296,10 +328,7 @@ func runCmd(args []string) int {
 	if err != nil {
 		errorf("%v", err)
 	}
-	if ns != nil {
-		ns.stop()
-	}
-	return finish(code)
+	return finish(code) // stops the proxy and the announcement socket first
 }
 
 // attribute marks an event with the tool call the agent said was running
@@ -351,7 +380,18 @@ func policySaver(src policy.Source, trust *policy.TrustStore) func(approve.Key, 
 
 // withEnv returns env with the entries of add appended, dropping earlier
 // entries for the same variable names.
+//
+// A nil env means the command inherits this process's environment, so that
+// is where the additions start from. Treating nil as empty would hand the
+// command nothing but the additions, leaving it without even a PATH.
 func withEnv(env, add []string) []string {
+	if env == nil {
+		env = os.Environ()
+	}
+	return appendEnv(env, add)
+}
+
+func appendEnv(env, add []string) []string {
 	names := map[string]bool{}
 	for _, kv := range add {
 		name, _, _ := strings.Cut(kv, "=")

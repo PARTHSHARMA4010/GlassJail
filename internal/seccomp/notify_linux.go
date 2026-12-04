@@ -88,6 +88,9 @@ func Install(prog []Instruction) (int, error) {
 type Listener struct {
 	fd           int
 	wakeR, wakeW int // Stop writes here to end Serve
+	// done is closed by Stop, for the parts of Serve that wait on
+	// something other than the descriptors.
+	done chan struct{}
 
 	stopOnce sync.Once
 	errMu    sync.Mutex
@@ -111,7 +114,7 @@ func NewListener(fd int) (*Listener, error) {
 	if err := syscall.Pipe2(p[:], syscall.O_CLOEXEC|syscall.O_NONBLOCK); err != nil {
 		return nil, fmt.Errorf("seccomp: wake pipe: %w", err)
 	}
-	return &Listener{fd: fd, wakeR: p[0], wakeW: p[1]}, nil
+	return &Listener{fd: fd, wakeR: p[0], wakeW: p[1], done: make(chan struct{})}, nil
 }
 
 // Close releases the listener. Calls still paused, and any intercepted call
@@ -125,7 +128,10 @@ func (l *Listener) Close() error {
 // Stop makes a running Serve return. It is safe to call more than once and
 // from any goroutine.
 func (l *Listener) Stop() {
-	l.stopOnce.Do(func() { syscall.Write(l.wakeW, []byte{0}) })
+	l.stopOnce.Do(func() {
+		close(l.done)
+		syscall.Write(l.wakeW, []byte{0})
+	})
 }
 
 func (l *Listener) ioctl(req uintptr, arg unsafe.Pointer) error {
@@ -306,7 +312,15 @@ func (l *Listener) Serve(decide func(*Notification) Verdict) error {
 	defer running.Wait()
 
 	return l.receiveLoop(func(n *Notification) {
-		slots <- struct{}{}
+		select {
+		case slots <- struct{}{}:
+		case <-l.done:
+			// Every slot is busy and Serve is stopping: leave this call
+			// paused rather than wait for a slot that may never come free.
+			// Closing the listener fails it with ENOSYS, so the sandbox
+			// still fails closed.
+			return
+		}
 		running.Add(1)
 		go func() {
 			defer running.Done()

@@ -221,6 +221,25 @@ func TestWithEnv(t *testing.T) {
 	if strings.Join(got, " ") != want {
 		t.Errorf("withEnv = %q, want %q", got, want)
 	}
+
+	// A nil environment means "inherit this process's", so additions must
+	// not replace it. Getting this wrong left a command with no PATH.
+	t.Setenv("GLASSJAIL_TEST_MARKER", "present")
+	got = withEnv(nil, []string{"ADDED=1"})
+	var sawMarker, sawAdded, sawPath bool
+	for _, kv := range got {
+		switch {
+		case kv == "GLASSJAIL_TEST_MARKER=present":
+			sawMarker = true
+		case kv == "ADDED=1":
+			sawAdded = true
+		case strings.HasPrefix(kv, "PATH="):
+			sawPath = true
+		}
+	}
+	if !sawMarker || !sawAdded || !sawPath {
+		t.Errorf("withEnv(nil, …) = %q; want this process's environment plus the addition", got)
+	}
 }
 
 func TestPolicySaver(t *testing.T) {

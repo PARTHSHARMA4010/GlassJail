@@ -9,9 +9,13 @@
 //	example.com:*        that host on any port
 //	*                    any host, on the web ports
 //	*:*                  anything
+//	93.184.216.34        that address, on the web ports
+//	[2001:db8::1]:443    that address on that port (brackets as in a URL)
 //
-// Wildcard patterns never match IP addresses, so "*.0.0.1" cannot match
-// "127.0.0.1".
+// A "*." pattern never matches an IP address, so "*.0.0.1" cannot match
+// "127.0.0.1"; "*" means any host, addresses included. An address is
+// matched as an address rather than as text, so the many spellings of one
+// IPv6 address all match the same pattern.
 package hostrule
 
 import (
@@ -45,10 +49,11 @@ func (a Action) String() string {
 // Pattern is a parsed destination pattern.
 type Pattern struct {
 	text    string
-	any     bool   // "*"
-	suffix  string // ".example.com" for "*.example.com"
-	host    string // exact host
-	port    int    // exact port; 0 means the web ports
+	any     bool       // "*"
+	suffix  string     // ".example.com" for "*.example.com"
+	host    string     // exact host
+	ip      netip.Addr // set when host is an address rather than a name
+	port    int        // exact port; 0 means the web ports
 	anyPort bool
 }
 
@@ -68,20 +73,43 @@ func Parse(s string) (Pattern, error) {
 		return Pattern{}, errors.New("must be a host optionally followed by :port")
 	}
 	p := Pattern{text: s}
+	// An IPv6 address carries colons of its own, so the host comes first:
+	// bracketed as in a URL, or on its own with no port.
 	hostPart := s
-	if i := strings.LastIndexByte(s, ':'); i >= 0 {
-		hostPart = s[:i]
-		portPart := s[i+1:]
-		if portPart == "*" {
-			p.anyPort = true
-		} else {
-			n, err := strconv.Atoi(portPart)
-			if err != nil || n < 1 || n > 65535 {
-				return Pattern{}, fmt.Errorf("invalid port %q", portPart)
+	switch addr, addrErr := netip.ParseAddr(s); {
+	case strings.HasPrefix(s, "["):
+		end := strings.IndexByte(s, ']')
+		if end < 0 {
+			return Pattern{}, errors.New("missing \"]\" after the address")
+		}
+		inside, err := netip.ParseAddr(s[1:end])
+		if err != nil {
+			return Pattern{}, fmt.Errorf("brackets are for an IP address: %q is not one", s[1:end])
+		}
+		p.ip = inside.Unmap()
+		if rest := s[end+1:]; rest != "" {
+			if !strings.HasPrefix(rest, ":") {
+				return Pattern{}, fmt.Errorf("unexpected %q after the address", rest)
 			}
-			p.port = n
+			if err := p.setPort(rest[1:]); err != nil {
+				return Pattern{}, err
+			}
+		}
+	case addrErr == nil:
+		p.ip = addr.Unmap() // a bare address: all of it is the host
+	default:
+		if i := strings.LastIndexByte(s, ':'); i >= 0 {
+			hostPart = s[:i]
+			if err := p.setPort(s[i+1:]); err != nil {
+				return Pattern{}, err
+			}
 		}
 	}
+	if p.ip.IsValid() {
+		p.host = p.ip.String()
+		return p, nil
+	}
+
 	hostPart = Normalize(hostPart)
 	switch {
 	case hostPart == "*":
@@ -96,12 +124,30 @@ func Parse(s string) (Pattern, error) {
 		}
 		p.suffix = "." + rest
 	default:
+		if addr, err := netip.ParseAddr(hostPart); err == nil {
+			p.ip = addr.Unmap()
+			p.host = p.ip.String()
+			return p, nil
+		}
 		if err := validHost(hostPart); err != nil {
 			return Pattern{}, err
 		}
 		p.host = hostPart
 	}
 	return p, nil
+}
+
+func (p *Pattern) setPort(s string) error {
+	if s == "*" {
+		p.anyPort = true
+		return nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("invalid port %q", s)
+	}
+	p.port = n
+	return nil
 }
 
 func validHost(h string) error {
@@ -139,8 +185,13 @@ func (p Pattern) Matches(host string, port int) bool {
 	if p.any {
 		return true
 	}
-	if _, err := netip.ParseAddr(host); err == nil {
-		return p.suffix == "" && host == p.host
+	// An address is compared as an address: one IPv6 address has many
+	// spellings, and a name pattern must not match any of them.
+	if addr, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+		return p.ip.IsValid() && p.ip == addr.Unmap()
+	}
+	if p.ip.IsValid() {
+		return false
 	}
 	if p.suffix != "" {
 		return strings.HasSuffix(host, p.suffix)

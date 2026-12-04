@@ -55,6 +55,10 @@ type Proxy struct {
 	nextID atomic.Uint64
 	self   atomic.Pointer[netip.AddrPort] // the proxy's own address, once it is serving
 
+	// handlers counts requests being served, so Close can wait for the
+	// decisions they are still recording.
+	handlers sync.WaitGroup
+
 	mu     sync.Mutex
 	tunnel map[net.Conn]struct{}
 }
@@ -107,14 +111,21 @@ func (p *Proxy) Serve(ln net.Listener) error {
 	return err
 }
 
-// Close stops the proxy and ends open tunnels.
+// Close stops the proxy, ends open tunnels, and waits for the requests
+// still in flight to finish.
+//
+// The wait matters: a tunnel reports the bytes it moved when it ends, and a
+// request waiting for an approval records the refusal it gets when the
+// session stops. Both run on their own goroutines, so returning before they
+// are done would leave the caller free to close the record they write to.
 func (p *Proxy) Close() {
-	p.srv.Close()
+	p.srv.Close() // closes the listener and every connection it tracks
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	for c := range p.tunnel {
-		c.Close()
+		c.Close() // hijacked connections are not the server's to close
 	}
+	p.mu.Unlock()
+	p.handlers.Wait()
 }
 
 // blockedError marks a destination the proxy refuses to dial.
@@ -131,10 +142,8 @@ func (p *Proxy) emit(e Event) {
 
 // ServeHTTP handles proxy requests.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if caller := p.caller(r); caller.Known && !caller.InSandbox {
-		http.Error(w, "GlassJail: this proxy serves only the command it is sandboxing", http.StatusForbidden)
-		return
-	}
+	p.handlers.Add(1)
+	defer p.handlers.Done()
 	switch {
 	case r.Method == http.MethodConnect:
 		p.connect(w, r)
@@ -165,7 +174,21 @@ type verdict struct {
 
 // decide applies the rules, asking for approval when they say so.
 func (p *Proxy) decide(r *http.Request, host string, port int, method string) verdict {
-	proc := p.caller(r).Process()
+	caller := p.caller(r)
+	proc := caller.Process()
+	// The proxy serves one thing: the command GlassJail is sandboxing. It
+	// listens on loopback without a password, so anything else on the
+	// machine could otherwise reach the destinations this policy allows, or
+	// raise a prompt the operator might save to the policy. A caller it
+	// cannot name is refused for the same reason — the check is only worth
+	// having if an unanswered question means no.
+	if p.cfg.Identify != nil && !caller.InSandbox {
+		reason := "this proxy serves only the command GlassJail is sandboxing"
+		if !caller.Known {
+			reason = "GlassJail could not tell which process asked for this connection"
+		}
+		return verdict{false, reason, proc}
+	}
 	action, rule := p.cfg.Rules.Decide(host, port)
 	switch action {
 	case hostrule.Allow:

@@ -173,7 +173,11 @@ func runWatch(in io.Reader, out io.Writer, c *control.Client, verbose bool) int 
 			case control.TypeResolved:
 				queue = removeRequest(queue, m.ID)
 				if current != nil && current.ID == m.ID {
-					fmt.Fprintf(out, "  (already %s: %s)\n", verdictWord(m.Allow), m.Reason)
+					what := "already " + verdictWord(m.Allow)
+					if m.Reason == approve.ByAbandoned {
+						what = "withdrawn"
+					}
+					fmt.Fprintf(out, "  (%s: %s)\n", what, m.Reason)
 					current = nil
 				}
 			case control.TypeEvent:

@@ -3,7 +3,6 @@
 package sandbox
 
 import (
-	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,9 +49,9 @@ type fileSyscall struct {
 // checks the rest against the running kernel.
 var fileSyscalls = []fileSyscall{
 	{sys.SysOpenat, FileWrite, 0, 1, -1, -1, 2},
-	// openat2 keeps its flags in a struct, so every call is intercepted
-	// and the flags are read from the process's memory.
-	{sys.SysOpenat2, FileWrite, 0, 1, -1, -1, -1},
+	// openat2 is not here on purpose: its flags live in memory the calling
+	// process can change after they are read, so it is refused outright
+	// while files are watched (see sys.FileBypassSyscalls).
 	{sys.SysOpen, FileWrite, -1, 0, -1, -1, 1},
 	{sys.SysCreat, FileWrite, -1, 0, -1, -1, -1},
 	{sys.SysTruncate, FileTruncate, -1, 0, -1, -1, -1},
@@ -89,10 +88,6 @@ func fileTraps() ([]seccomp.Trap, map[int32]fileSyscall) {
 	return traps, byNr
 }
 
-// openHowFlags is the size and layout of the first field of struct
-// open_how, which carries openat2's flags.
-const openHowFlagsSize = 8
-
 // describeFileOp reads what a paused file call is trying to do.
 func describeFileOp(l *seccomp.Listener, n *seccomp.Notification, call fileSyscall) (FileOp, error) {
 	op := FileOp{Pid: int(n.Pid), Kind: call.kind}
@@ -117,14 +112,9 @@ func describeFileOp(l *seccomp.Listener, n *seccomp.Notification, call fileSysca
 		op.Flags = uint32(n.Data.Args[call.flagsArg])
 		// The kernel filter should not have sent a read-only open, but
 		// deciding it here too means a mistake in the filter costs speed
-		// rather than breaking every program that loads a library.
-		op.ReadOnly = op.Flags&writeIntent == 0
-	case call.nr == sys.SysOpenat2:
-		raw, err := mem.Read(n.Data.Args[2], openHowFlagsSize)
-		if err != nil {
-			return op, err
-		}
-		op.Flags = uint32(binary.LittleEndian.Uint64(raw))
+		// rather than breaking every program that loads a library. The
+		// flags come from a register, which nothing can change between the
+		// filter's test, this read, and the call continuing.
 		op.ReadOnly = op.Flags&writeIntent == 0
 	case call.kind == FileWrite:
 		op.Flags = oCreat | oTrunc | oWronly // creat always writes

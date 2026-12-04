@@ -159,7 +159,10 @@ func filterSpec(watchConnections, watchFiles bool) seccomp.FilterSpec {
 	// Watching calls is pointless if a process can do the same work
 	// through a channel that bypasses them.
 	if watchConnections || watchFiles {
-		spec.Block = sys.BypassSyscalls
+		spec.Block = append(spec.Block, sys.BypassSyscalls...)
+	}
+	if watchFiles {
+		spec.Block = append(spec.Block, sys.FileBypassSyscalls...)
 	}
 	return spec
 }

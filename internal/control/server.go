@@ -63,6 +63,13 @@ func Listen(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("control: %w", err)
 	}
+	if u, ok := ln.(*net.UnixListener); ok {
+		// A long path is bound through its directory's descriptor, which is
+		// released when this returns. Removing the socket on close would
+		// then unlink that *name* — and the descriptor number may belong to
+		// something else by then. The session removes the real path itself.
+		u.SetUnlinkOnClose(false)
+	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		ln.Close()
 		return nil, fmt.Errorf("control: %w", err)
@@ -77,7 +84,8 @@ func (s *Server) Serve(ln net.Listener) error {
 	closed := s.closed
 	s.mu.Unlock()
 	if closed {
-		return nil
+		// Close ran before this, so it had no listener to close.
+		return ln.Close()
 	}
 	for {
 		conn, err := ln.Accept()
@@ -310,5 +318,15 @@ func (s *Server) answer(c *client, m Message) {
 			c.send(Message{Type: TypeNote, Text: "not saved to the policy: " + err.Error() + " (applied for this session)"}, false)
 		}
 	}
-	s.cfg.Broker.Respond(m.ID, approve.Answer{Allow: m.Allow, Scope: scope})
+	// The prompt can expire or be withdrawn while the answer is being
+	// saved, and then this answer decides nothing. Say so, rather than
+	// leaving the impression that the connection was allowed — the rule it
+	// saved to the policy still stands, and is worth knowing about.
+	if !s.cfg.Broker.Respond(m.ID, approve.Answer{Allow: m.Allow, Scope: scope}) {
+		text := fmt.Sprintf("request %d was already resolved; your answer did not decide it", m.ID)
+		if scope == approve.ScopeAlways {
+			text += ", but the rule was saved to the policy"
+		}
+		c.send(Message{Type: TypeNote, Text: text}, false)
+	}
 }

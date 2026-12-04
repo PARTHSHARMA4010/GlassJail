@@ -29,6 +29,13 @@ const policyUsage = `Usage:
                                            show what a policy allows on this machine
 `
 
+// isHelp reports whether an argument is asking for the usage text, so that
+// "policy trust -h" explains itself instead of looking for a file called
+// "-h". These two subcommands take a file name rather than flags.
+func isHelp(arg string) bool {
+	return arg == "-h" || arg == "--help" || arg == "-help"
+}
+
 func policyCmd(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, policyUsage)
@@ -110,6 +117,10 @@ func policyTrust(args []string) int {
 	switch len(args) {
 	case 0:
 	case 1:
+		if isHelp(args[0]) {
+			fmt.Print(policyUsage)
+			return 0
+		}
 		path = args[0]
 	default:
 		fmt.Fprint(os.Stderr, policyUsage)
@@ -218,6 +229,10 @@ func policyForget(args []string) int {
 	switch len(args) {
 	case 0:
 	case 1:
+		if isHelp(args[0]) {
+			fmt.Print(policyUsage)
+			return 0
+		}
 		path = args[0]
 	default:
 		fmt.Fprint(os.Stderr, policyUsage)
