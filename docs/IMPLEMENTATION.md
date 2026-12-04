@@ -3,7 +3,7 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-05 · **Current milestone:** M9 (enforcement), after v0.1.0
+**Last updated:** 2026-12-05 · **Current milestone:** none; v0.2.0 released
 
 ## Status at a glance
 
@@ -404,6 +404,7 @@ by having the supervisor perform what it allows (D57-D62).
 - [x] A failing test when the kernel's Landlock is newer than this code knows about (D64)
 - [x] An announcement is a synchronisation point (D65): `tool-call start` returns once the call is open, which is what makes attribution deterministic
 - [x] `doctor`, README and POLICY.md rewritten around the new division: what the kernel enforces, what GlassJail enforces by performing it, and what is refused because it cannot be performed
+- [x] Tagged v0.2.0, verified by downloading the release, checking the sums, and running the published binary: a write, a refused git hook, and a request through the proxy
 
 #### What it cost
 
