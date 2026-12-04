@@ -3,10 +3,23 @@ REPO    := $(CURDIR)
 LIMA    := limactl
 IN_VM   := $(LIMA) shell --workdir $(REPO) $(VM)
 
-.PHONY: build build-linux test test-vm vet vm vm-shell vm-stop vm-delete
+.PHONY: all build build-linux web web-install web-check test test-vm vet vm vm-shell vm-stop vm-delete
+
+all: web build
 
 build:
 	go build -o bin/glassjail ./cmd/glassjail
+
+# The dashboard is built into internal/ui/dist, which is committed so that
+# building GlassJail needs only Go.
+web: web-install
+	cd web && npm run build
+
+web-install:
+	cd web && npm install --no-audit --no-fund
+
+web-check:
+	cd web && npm run typecheck
 
 build-linux:
 	GOOS=linux CGO_ENABLED=0 go build -o bin/glassjail-linux ./cmd/glassjail

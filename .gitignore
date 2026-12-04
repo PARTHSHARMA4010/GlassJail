@@ -5,9 +5,9 @@
 *.out
 coverage.*
 
-# Frontend
+# Frontend. The built dashboard in internal/ui/dist is committed on purpose:
+# it lets GlassJail build with only Go.
 node_modules/
-web/dist/
 
 # Local data and secrets
 *.db

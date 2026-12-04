@@ -28,3 +28,26 @@ jobs:
       - run: go test -race ./...
       - name: Kernel support on this runner
         run: go run ./cmd/glassjail doctor || true
+
+  dashboard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      # The built dashboard is committed so that building GlassJail needs
+      # only Go. This fails if it was not rebuilt after a change.
+      - name: The committed dashboard matches its source
+        run: |
+          if ! git diff --quiet -- internal/ui/dist; then
+            echo "internal/ui/dist is out of date; run 'make web' and commit the result." >&2
+            git diff --stat -- internal/ui/dist >&2
+            exit 1
+          fi
