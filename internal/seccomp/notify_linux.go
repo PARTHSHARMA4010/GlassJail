@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -87,6 +88,10 @@ func Install(prog []Instruction) (int, error) {
 type Listener struct {
 	fd           int
 	wakeR, wakeW int // Stop writes here to end Serve
+
+	stopOnce sync.Once
+	errMu    sync.Mutex
+	err      error // the first failure while answering, returned by Serve
 }
 
 // NewListener takes ownership of a listener descriptor. It refuses kernels
@@ -120,7 +125,7 @@ func (l *Listener) Close() error {
 // Stop makes a running Serve return. It is safe to call more than once and
 // from any goroutine.
 func (l *Listener) Stop() {
-	syscall.Write(l.wakeW, []byte{0})
+	l.stopOnce.Do(func() { syscall.Write(l.wakeW, []byte{0}) })
 }
 
 func (l *Listener) ioctl(req uintptr, arg unsafe.Pointer) error {
@@ -199,6 +204,18 @@ func (m *Memory) check() error {
 	return nil
 }
 
+// Read copies n bytes from addr.
+func (m *Memory) Read(addr uint64, n int) ([]byte, error) {
+	if n < 0 {
+		return nil, fmt.Errorf("read %d bytes", n)
+	}
+	buf := make([]byte, n)
+	if err := m.readFull(buf, addr); err != nil {
+		return nil, err
+	}
+	return buf, m.check()
+}
+
 // ReadString copies a NUL-terminated string of at most max bytes.
 func (m *Memory) ReadString(addr uint64, max int) (string, error) {
 	s, err := m.readString(addr, max)
@@ -272,9 +289,62 @@ type Verdict struct {
 	Errno syscall.Errno // returned to the caller when Allow is false; default EPERM
 }
 
+// maxDeciding bounds the decisions running at once. A decision can take a
+// long time (a person answering a prompt), so they run on their own
+// goroutines; this caps how many a runaway process can tie up, and the
+// receive loop then applies backpressure.
+const maxDeciding = 64
+
 // Serve answers notifications with decide until Stop is called or every
 // process using the filter has exited and been reaped.
+//
+// Decisions run concurrently, so a slow one cannot hold up the rest of the
+// sandbox. decide may therefore be called from several goroutines at once.
 func (l *Listener) Serve(decide func(*Notification) Verdict) error {
+	slots := make(chan struct{}, maxDeciding)
+	var running sync.WaitGroup
+	defer running.Wait()
+
+	return l.receiveLoop(func(n *Notification) {
+		slots <- struct{}{}
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			defer func() { <-slots }()
+			l.respond(n, decide(n))
+		}()
+	})
+}
+
+// respond sends the verdict for one notification. An answer the kernel no
+// longer wants (the target was interrupted or exited) is not an error.
+func (l *Listener) respond(n *Notification, v Verdict) {
+	var err error
+	if v.Allow {
+		err = l.Continue(n)
+	} else {
+		errno := v.Errno
+		if errno == 0 {
+			errno = syscall.EPERM
+		}
+		err = l.Deny(n, errno)
+	}
+	if err != nil && !errors.Is(err, syscall.ENOENT) {
+		l.failOnce(fmt.Errorf("send response: %w", err))
+	}
+}
+
+// failOnce records the first error that ends the loop and wakes it.
+func (l *Listener) failOnce(err error) {
+	l.errMu.Lock()
+	if l.err == nil {
+		l.err = err
+	}
+	l.errMu.Unlock()
+	l.Stop()
+}
+
+func (l *Listener) receiveLoop(handle func(*Notification)) error {
 	epfd, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 	if err != nil {
 		return fmt.Errorf("epoll_create1: %w", err)
@@ -301,11 +371,11 @@ func (l *Listener) Serve(decide func(*Notification) Verdict) error {
 		for _, ev := range events[:k] {
 			switch {
 			case int(ev.Fd) == l.wakeR:
-				return nil
+				return l.stopError()
 			case ev.Events&syscall.EPOLLIN != 0:
 				ready = true
 			default:
-				return nil // EPOLLHUP: no sandboxed process is left
+				return l.stopError() // EPOLLHUP: no sandboxed process is left
 			}
 		}
 		if !ready {
@@ -319,19 +389,13 @@ func (l *Listener) Serve(decide func(*Notification) Verdict) error {
 		if err != nil {
 			return fmt.Errorf("receive notification: %w", err)
 		}
-
-		v := decide(n)
-		if v.Allow {
-			err = l.Continue(n)
-		} else {
-			errno := v.Errno
-			if errno == 0 {
-				errno = syscall.EPERM
-			}
-			err = l.Deny(n, errno)
-		}
-		if err != nil && !errors.Is(err, syscall.ENOENT) {
-			return fmt.Errorf("send response: %w", err)
-		}
+		handle(n)
 	}
+}
+
+// stopError is the error that ended the loop, if a response failed.
+func (l *Listener) stopError() error {
+	l.errMu.Lock()
+	defer l.errMu.Unlock()
+	return l.err
 }

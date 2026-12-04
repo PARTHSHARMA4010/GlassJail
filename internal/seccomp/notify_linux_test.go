@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 
 const (
 	childEnv       = "GLASSJAIL_SECCOMP_TEST_CHILD"
+	childArgvEnv   = "GLASSJAIL_SECCOMP_TEST_ARGV"
 	exitExecDenied = 42
 	exitSetupError = 3
 )
@@ -34,7 +37,9 @@ func TestMain(m *testing.M) {
 }
 
 // execChild installs the filter, hands the listener number to the parent
-// over fd 3, waits for a byte on fd 4, then executes /bin/true.
+// over fd 3, waits for a byte on fd 4, then executes the command in
+// childArgvEnv (default /bin/true). Programs it starts inherit the filter,
+// so one listener covers them all.
 func execChild() {
 	runtime.LockOSThread()
 	fail := func(err error) {
@@ -64,33 +69,27 @@ func execChild() {
 		fail(err)
 	}
 
-	err = syscall.Exec("/bin/true", []string{"true"}, nil)
+	argv := []string{"/bin/true"}
+	if spec := os.Getenv(childArgvEnv); spec != "" {
+		argv = strings.Split(spec, "\x1f")
+	}
+	err = syscall.Exec(argv[0], argv, os.Environ())
 	if err == syscall.EPERM {
 		os.Exit(exitExecDenied)
 	}
 	fail(err)
 }
 
-func TestNotifyExec(t *testing.T) {
-	kerneltest.Require(t, kernel.Probe().SeccompNotif, "seccomp user-notify")
-	for _, allow := range []bool{true, false} {
-		t.Run(fmt.Sprintf("allow=%v", allow), func(t *testing.T) {
-			paths, exitCode := runExecChild(t, allow)
-			if len(paths) != 1 || paths[0] != "/bin/true" {
-				t.Errorf("intercepted exec paths = %q, want [/bin/true]", paths)
-			}
-			want := 0
-			if !allow {
-				want = exitExecDenied
-			}
-			if exitCode != want {
-				t.Errorf("child exit code = %d, want %d", exitCode, want)
-			}
-		})
-	}
+// child is a started test child whose filter the parent now owns.
+type child struct {
+	cmd      *exec.Cmd
+	listener *Listener
+	start    *os.File
 }
 
-func runExecChild(t *testing.T, allow bool) (paths []string, exitCode int) {
+// startChild launches the helper, takes over its listener, and returns
+// before releasing it, so the caller can begin serving first.
+func startChild(t *testing.T, argv ...string) *child {
 	t.Helper()
 	reportR, reportW, err := os.Pipe()
 	if err != nil {
@@ -102,7 +101,10 @@ func runExecChild(t *testing.T, allow bool) (paths []string, exitCode int) {
 	}
 
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
-	cmd.Env = append(os.Environ(), childEnv+"=exec")
+	cmd.Env = append(os.Environ(), childEnv+"=exec", "GORACE=atexit_sleep_ms=0")
+	if len(argv) > 0 {
+		cmd.Env = append(cmd.Env, childArgvEnv+"="+strings.Join(argv, "\x1f"))
+	}
 	cmd.ExtraFiles = []*os.File{reportW, startR}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -128,12 +130,148 @@ func runExecChild(t *testing.T, allow bool) (paths []string, exitCode int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	t.Cleanup(func() { l.Close() })
+	return &child{cmd: cmd, listener: l, start: startW}
+}
 
+// release lets the child proceed to its exec.
+func (c *child) release(t *testing.T) {
+	t.Helper()
+	if _, err := c.start.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	c.start.Close()
+}
+
+// wait returns the child's exit status.
+func (c *child) wait(t *testing.T) int {
+	t.Helper()
+	if err := c.cmd.Wait(); err != nil {
+		ee, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatal(err)
+		}
+		return ee.ExitCode()
+	}
+	return 0
+}
+
+// execPath reads the program path from a paused exec call.
+func execPath(t *testing.T, l *Listener, n *Notification) string {
+	t.Helper()
+	mem, err := l.OpenMemory(n)
+	if err != nil {
+		return ""
+	}
+	defer mem.Close()
+	path, err := mem.ReadString(n.Data.Args[0], 4096)
+	if err != nil {
+		return ""
+	}
+	return path
+}
+
+// A decision can wait on a person, so one slow decision must not hold up
+// the rest of the sandbox.
+func TestSlowDecisionDoesNotBlockOthers(t *testing.T) {
+	kerneltest.Require(t, kernel.Probe().SeccompNotif, "seccomp user-notify")
+
+	trueBin, err := os.ReadFile("/bin/true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	slowPath := filepath.Join(dir, "slow")
+	if err := os.WriteFile(slowPath, trueBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// The shell starts the slow program and three quick ones at once.
+	script := slowPath + " & /bin/true & /bin/true & /bin/true & wait"
+	c := startChild(t, "/bin/sh", "-c", script)
+
+	var mu sync.Mutex
+	var answered []string
+	held := make(chan struct{})
 	served := make(chan error, 1)
 	go func() {
-		served <- l.Serve(func(n *Notification) Verdict {
-			mem, err := l.OpenMemory(n)
+		served <- c.listener.Serve(func(n *Notification) Verdict {
+			path := execPath(t, c.listener, n)
+			if path == slowPath {
+				<-held // stand in for a person taking their time
+			}
+			mu.Lock()
+			answered = append(answered, filepath.Base(path))
+			mu.Unlock()
+			return Verdict{Allow: true}
+		})
+	}()
+	c.release(t)
+
+	// The quick calls must be answered while the slow one is still waiting.
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		mu.Lock()
+		quick := 0
+		for _, name := range answered {
+			if name == "true" {
+				quick++
+			}
+		}
+		mu.Unlock()
+		if quick >= 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			mu.Lock()
+			t.Fatalf("only %v were answered; the quick calls are stuck behind the slow one", answered)
+			mu.Unlock()
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(held)
+
+	if code := c.wait(t); code != 0 {
+		t.Errorf("child exited with %d", code)
+	}
+	c.listener.Stop()
+	if err := <-served; err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if last := answered[len(answered)-1]; last != "slow" {
+		t.Errorf("answers = %v, want the slow one last", answered)
+	}
+}
+
+func TestNotifyExec(t *testing.T) {
+	kerneltest.Require(t, kernel.Probe().SeccompNotif, "seccomp user-notify")
+	for _, allow := range []bool{true, false} {
+		t.Run(fmt.Sprintf("allow=%v", allow), func(t *testing.T) {
+			paths, exitCode := runExecChild(t, allow)
+			if len(paths) != 1 || paths[0] != "/bin/true" {
+				t.Errorf("intercepted exec paths = %q, want [/bin/true]", paths)
+			}
+			want := 0
+			if !allow {
+				want = exitExecDenied
+			}
+			if exitCode != want {
+				t.Errorf("child exit code = %d, want %d", exitCode, want)
+			}
+		})
+	}
+}
+
+func runExecChild(t *testing.T, allow bool) (paths []string, exitCode int) {
+	t.Helper()
+	c := startChild(t)
+	var mu sync.Mutex
+	served := make(chan error, 1)
+	go func() {
+		served <- c.listener.Serve(func(n *Notification) Verdict {
+			mem, err := c.listener.OpenMemory(n)
 			if err != nil {
 				t.Errorf("open target memory: %v", err)
 				return Verdict{Allow: allow}
@@ -144,23 +282,19 @@ func runExecChild(t *testing.T, allow bool) (paths []string, exitCode int) {
 				t.Errorf("read exec path: %v", err)
 			}
 			argv, truncated, err := mem.ReadStrings(n.Data.Args[1], 16, 4096)
-			if err != nil || truncated || len(argv) != 1 || argv[0] != "true" {
-				t.Errorf("exec argv = %q (truncated=%v, err=%v), want [true]", argv, truncated, err)
+			if err != nil || truncated || len(argv) != 1 || argv[0] != "/bin/true" {
+				t.Errorf("exec argv = %q (truncated=%v, err=%v), want [/bin/true]", argv, truncated, err)
 			}
+			mu.Lock()
 			paths = append(paths, path)
+			mu.Unlock()
 			return Verdict{Allow: allow}
 		})
 	}()
 
-	startW.Write([]byte{1})
-	startW.Close()
-	if err := cmd.Wait(); err != nil {
-		if ee, ok := err.(*exec.ExitError); !ok {
-			t.Fatal(err)
-		} else {
-			exitCode = ee.ExitCode()
-		}
-	}
+	c.release(t)
+	exitCode = c.wait(t)
+	c.listener.Stop()
 
 	select {
 	case err := <-served:
@@ -170,5 +304,7 @@ func runExecChild(t *testing.T, allow bool) (paths []string, exitCode int) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Serve did not return after the child exited")
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	return paths, exitCode
 }
