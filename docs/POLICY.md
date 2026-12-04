@@ -22,7 +22,15 @@ work around it.
     "write":   [".", "/tmp"],
     "execute": ["/usr", "/bin", "."]
   },
-  "network": { "connect": [443], "bind": [0] },
+  "network": {
+    "connect": [],
+    "bind": [0],
+    "proxy": {
+      "allow": ["github.com", "*.github.com", "proxy.golang.org"],
+      "deny": ["*.tracker.example"],
+      "default": "ask"
+    }
+  },
   "env": {
     "pass": ["PATH", "HOME", "LC_*"],
     "set":  { "CI": "1" }
@@ -35,7 +43,8 @@ work around it.
 | `filesystem.read` | Read files and list directories |
 | `filesystem.write` | Also create, modify, rename, and delete. Implies read |
 | `filesystem.execute` | Also run programs. Implies read |
-| `network` | Omit to leave TCP unrestricted. When present, TCP `connect` and `bind` are limited to the listed ports; `bind: [0]` allows ephemeral ports. Needs Landlock ABI 4 |
+| `network` | Omit to leave the network unrestricted. When present, direct TCP is limited to the ports in `connect` and `bind` (`bind: [0]` allows ephemeral ports). Needs Landlock ABI 4 |
+| `network.proxy` | Route web traffic through GlassJail's egress proxy; see below |
 | `env.pass` | Variables passed through. A trailing `*` matches a prefix. Every other variable is removed |
 | `env.set` | Variables set (or overridden) for the command. `GLASSJAIL=1` is always set |
 
@@ -48,6 +57,69 @@ Rules for paths:
 
 Unknown fields are errors, so a typo can't silently weaken a policy.
 
+## Network control
+
+With a `network.proxy` section, the command can reach the network only through a
+local proxy that GlassJail runs for the session. The kernel allows connections
+to the proxy's port and to nothing else (plus any ports you list in `connect`),
+so a program that ignores the proxy settings simply cannot connect.
+
+The proxy checks each destination against your rules:
+
+| Field | Meaning |
+|---|---|
+| `allow` | Destinations that are always permitted |
+| `deny` | Destinations that are never permitted. Deny wins over allow |
+| `default` | What happens to everything else: `"ask"` (the default) pauses the connection until you answer, `"allow"` permits it and records it, `"deny"` refuses it |
+| `ask_timeout` | How long a prompt waits before the connection is refused. Default `"2m"`, range 5s to 1h |
+| `allow_private` | Permit destinations on local or private networks. Off by default |
+
+Destination patterns are a host with an optional port:
+
+| Pattern | Matches |
+|---|---|
+| `example.com` | that host, on ports 80 and 443 |
+| `*.example.com` | any subdomain of example.com, at any depth (not example.com itself) |
+| `example.com:22` | that host, on port 22 only |
+| `example.com:*` | that host, on any port |
+| `*` | any host, on ports 80 and 443 |
+
+Wildcards never match IP addresses. A wildcard needs at least two labels after `*.`.
+
+The proxy refuses to connect to addresses on the local machine or a private
+network (loopback, `10.x`, `192.168.x`, link-local, and similar), even for allowed
+destinations, unless `allow_private` is set. It resolves each name once and
+connects to the address it checked.
+
+It tunnels HTTPS without looking inside, so it sees which host a program talks to
+and how much data moves, never the content.
+
+### Approvals
+
+When a destination needs approval, the connection pauses and the prompt goes to
+`glassjail watch`, which you run in a second terminal. The agent's own screen is
+untouched.
+
+```console
+─── approval needed · 19:13:18 ───────────────────────
+  curl -sI -m 30 https://archive.ubuntu.com/  (pid 32315)
+  wants to connect to  archive.ubuntu.com:443
+  [o] allow once   [s] allow for this session   [a] always allow
+  [d] deny once    [x] deny for this session    [n] always deny
+>
+```
+
+- **once** applies to the connections waiting right now; the next one asks again.
+- **session** lasts until the session ends.
+- **always / always deny** also adds a `host:port` rule to the policy file and approves the updated file. This refuses to run if the file changed since the session started, so edits the command made to its own policy are never approved for you. The built-in policy has no file; create one with `glassjail policy init -strict`.
+- Several connections to the same destination share one prompt.
+- If nobody answers within `ask_timeout`, the connection is refused.
+- Several watchers can attach at once; the first answer wins.
+
+Only you can answer: the control channel is a private socket guarded by a
+per-session secret that the confined command cannot read, and watchers inside the
+sandbox are turned away.
+
 ## Trust
 
 A sandboxed command can usually write to its project, and that includes the
@@ -55,10 +127,11 @@ project's policy file. So GlassJail uses a policy file only if you have approved
 its exact content (the same model as direnv's `allow`):
 
 ```console
-$ glassjail policy init      # write the default policy to .glassjail.json and trust it
-$ glassjail policy show      # see what it allows on this machine, and whether it is trusted
-$ glassjail policy trust     # approve the current content after editing it
-$ glassjail policy forget    # withdraw approval, e.g. after deleting the file on purpose
+$ glassjail policy init            # write the default policy to .glassjail.json and trust it
+$ glassjail policy init -strict    # same, with all network traffic routed through the egress proxy
+$ glassjail policy show            # see what it allows on this machine, and whether it is trusted
+$ glassjail policy trust           # approve the current content after editing it
+$ glassjail policy forget          # withdraw approval, e.g. after deleting the file on purpose
 ```
 
 - **The policy changes** (by you or by the command): `run` refuses until you
@@ -71,7 +144,8 @@ $ glassjail policy forget    # withdraw approval, e.g. after deleting the file o
   your home directory: the policy is rejected. Otherwise a sandboxed command
   could approve its own changes or rewrite the record of what it did.
 - **A policy grants read access to the recordings:** `run` and `policy show`
-  print a warning, because recordings contain past command lines.
+  print a warning. Recordings contain past command lines, and the watcher
+  secret of a running session lives there.
 
 Approvals are stored by content hash in `~/.config/glassjail/trusted.json`.
 
@@ -80,12 +154,16 @@ Approvals are stored by content hash in `~/.config/glassjail/trusted.json`.
 The default is meant for everyday development:
 - The project, temp directories, and common tool caches (`~/.cache`, `~/go`, `~/.npm`, `~/.cargo`) are writable.
 - System directories, `~/.local/bin`, and `~/.local/lib` are readable and executable.
-- A few config files (`~/.gitconfig`, `~/.config/git`, `~/.config/go`) are readable.
+- A few config files (`~/.gitconfig`, `~/.config/git`, `~/.config/go`) and the system's DNS settings are readable.
 - **Everything else in your home directory is invisible**, including SSH keys, cloud credentials, desktop keyrings, browser profiles, shell history, other projects, and token files such as `~/.npmrc` or `~/.netrc`. A test pins this list.
 - Environment variables are reduced to an allowlist, so tokens such as `GITHUB_TOKEN` don't reach the command.
-- The network is unrestricted. Per-destination network control arrives with the egress proxy (M3).
+- The network is unrestricted. For per-destination control, use `glassjail policy init -strict`.
 
 ## Limits
 
-- **TCP rules are by port only:** allowing port 443 allows it to any host. Domain-level control comes with the egress proxy.
-- **Some protections depend on the kernel.** UDP and pathname UNIX sockets can only be restricted on kernels with Landlock ABI 9/10. Signal and abstract-socket scoping needs ABI 6. `glassjail doctor` and `glassjail policy show` list what your kernel supports.
+- **Direct TCP rules are by port only:** allowing port 8080 allows it to any host. That is why the strict policy opens no direct ports. If you add ports to `connect` (for local development servers, say), those ports are reachable on every host, outside the proxy's rules.
+- **Programs that ignore the proxy settings can't reach the network.** Most tools honor `HTTPS_PROXY` (curl, git, npm, pip, Go, and many others). SSH and database protocols don't; they need a `connect` entry for their port.
+- **UDP, including DNS, is not restricted on kernels below Landlock ABI 10.** On those kernels a determined program can still send data over UDP. `glassjail doctor` shows what your kernel covers.
+- **Some protections depend on the kernel.** Pathname UNIX sockets can only be restricted on Landlock ABI 9+. Signal and abstract-socket scoping needs ABI 6.
+- **GlassJail can't run inside another GlassJail session.** The kernel allows one supervisor per process tree.
+- **Policy files created by an earlier version** keep the path lists they were created with. After upgrading, compare them with `glassjail policy show` or recreate them with `glassjail policy init`.

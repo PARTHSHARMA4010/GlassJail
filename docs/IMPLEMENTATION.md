@@ -3,7 +3,7 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-04 · **Current milestone:** M3 (Doorman + network), next up
+**Last updated:** 2026-12-04 · **Current milestone:** M5 (Control room), next up
 
 ## Status at a glance
 
@@ -12,9 +12,9 @@ issues. [PLAN.md](PLAN.md) holds the high-level design.
 | M0 Foundation | ✅ Done (2026-12-04) | Dev VM, CI, `doctor`, proofs of Landlock + seccomp notify |
 | M1 Visibility | ✅ Done (2026-12-04) | `glassjail run` logs every program the command executes |
 | M2 Walls | ✅ Done (2026-12-04) | Trusted JSON policy, Landlock confinement, env scrubbing, cleanup |
-| M3 Doorman + network | ⏭️ Next | Egress proxy, approvals, `glassjail watch` |
+| M3 Doorman + network | ✅ Done (2026-12-04) | Egress proxy, per-destination rules, live approvals via `glassjail watch` |
 | M4 Flight recorder | ✅ Done (2026-12-04, ahead of M3) | Session store, `sessions`, `report` |
-| M5 Control room | ⏳ Planned | Web dashboard, HTML report |
+| M5 Control room | ⏭️ Next | Web dashboard, HTML report |
 | M6 Hardening | ⏳ Planned | Race-free emulation, fuzzing, benchmarks |
 | M7 Intent vs reality | ⏳ Planned | Agent hook adapters, tool-call attribution |
 | M8 v1.0 | ⏳ Planned | Docs, demo, signed releases |
@@ -49,6 +49,13 @@ turns any skip into a failure).
 | D13 | When the main process exits, leftover processes get SIGTERM, then SIGKILL after 2 s. The supervisor is a child subreaper and detects the main process's exit with `waitid(WNOWAIT)` | A session must not outlive its command; `cmd.Wait` alone blocks while leftovers hold output pipes |
 | D14 | The flight recorder is a directory per session: `session.json` (replaced atomically) plus an append-only `events.jsonl`, under `$XDG_STATE_HOME/glassjail/sessions`, mode 0700/0600 | Standard library only (I1); append-only logs survive crashes and are easy to inspect. A database can be added later if querying needs it |
 | D15 | GlassJail's own state (trust list, recordings) is guarded: write access through a policy is refused, and read access to recordings triggers a warning | A confined command must not approve its own policy or rewrite its own record |
+| D16 | Network control is a local HTTP proxy (CONNECT tunnels and plain HTTP) on 127.0.0.1. Landlock then allows TCP connections to the proxy's port only, plus any `connect` ports in the policy. Environment: `HTTP(S)_PROXY`, `NO_PROXY` | Landlock ABI 4 can only filter by port, so per-host rules need a proxy. A program that ignores the proxy fails closed in the kernel. No TLS interception: GlassJail sees hosts and byte counts, never content |
+| D17 | Destination patterns are `host[:port]`; no port means 80 and 443. Deny beats allow beats the default (`ask` unless set). Wildcards never match IP addresses. The proxy resolves each name once, refuses loopback/private/link-local addresses unless `allow_private`, and dials the address it checked | Tight by default; a name that resolves to an internal address can't be used to reach internal services |
+| D18 | Approvals travel over a private UNIX socket to `glassjail watch` in a second terminal. Peers need the per-session token (stored in the guarded session directory), must be the same user, and must not descend from the supervisor. Requests for one destination share a prompt; unanswered prompts are denied after `ask_timeout` | The agent owns the first terminal's screen. Landlock ABI 8 can't restrict UNIX socket connects, so the token and peer check do that job |
+| D19 | "Always" answers add `host:port` to the policy file and re-trust it, but only if the file's digest still equals the one the session started with | Otherwise approving an answer would also approve edits the confined command made to its policy |
+| D20 | The proxy requires its own per-session credential, carried in the proxy URL. It is separate from the watcher token | Other local users and processes can't borrow the proxy |
+| D21 | `run` prints exec and connection lines only with `-v`; blocked connections always print | Interactive agents own the terminal; routine lines would corrupt their screen. Everything is recorded anyway |
+| D22 | Control sockets with long paths are reached through `/proc/self/fd/N/` | The kernel limits socket paths to 107 bytes; deep home directories exceed that |
 
 ## Milestones
 
@@ -118,13 +125,32 @@ Review findings fixed before commit:
 - Policy downgrade by deleting a trusted policy (`MissingError`)
 - Unclear error when run from the home directory
 
-### M3 Doorman + network
+### M3 Doorman + network ✅
 
-- [ ] Egress proxy (HTTP CONNECT and plain HTTP) on 127.0.0.1, random port; domain rules allow / ask / deny
-- [ ] Proxy environment injected into the sandbox; direct connections outside the proxy denied
-- [ ] Approval broker; control socket (UNIX, peer-credential check, unreachable from the sandbox)
-- [ ] `glassjail watch` terminal control room; allow once / session / always; timeout means deny
-- [ ] PTY passthrough for interactive agents
+- [x] Destination rules (`internal/hostrule`, D17) and the policy's `network.proxy` section; `policy init -strict` profile
+- [x] Egress proxy (`internal/egress`, D16, D20): CONNECT and plain HTTP, credential, byte counts, private-address refusal, program attribution from `/proc` for prompts
+- [x] Proxy environment injected; Landlock connect limited to the proxy port, so bypassing it fails in the kernel
+- [x] Approval broker (`internal/approve`, D18): shared prompts, session decisions, timeout means deny
+- [x] Control channel (`internal/control`, D18, D22): token, peer check, several watchers, live events
+- [x] `glassjail watch`: once / session / always, deny variants; queued prompts announced
+- [x] "Always" saved to the policy with the digest guard (D19)
+- [x] Network events recorded; `report` shows destinations (blocked first), reasons, programs, bytes
+- [x] `-v` flag (D21)
+- [x] Terminal passthrough: no PTY layer needed. A real terminal inside the walls reports its size and `/dev/tty` works (checked with `script` in the VM)
+- [x] Tests: rules, broker, proxy (tunnel, early bytes, plain HTTP, auth, ask flow, timeout, private addresses, malformed requests), control (auth, peers, several watchers, persistence, long paths), watch UI, policy saving, report; plus an end-to-end test that runs `glassjail run` with a proxy-only policy and checks allow, deny rule, default deny, missing credential, kernel-blocked bypass, scrubbed environment, and the recording
+
+Acceptance (dev VM, real `curl`):
+- `curl --noproxy '*' https://…` under the strict policy: exit 7, refused by the kernel
+- `curl https://archive.ubuntu.com/` with no answer: denied after `ask_timeout`; report shows BLOCKED / "no answer in time"
+- the same request with `glassjail watch` answering `a`: prompt names the program (`curl -sI -m 30 …`, pid), the request succeeds, and the rule is saved to the policy file
+
+Review findings fixed before commit:
+- **M2 bug:** the default policy couldn't read the system's DNS settings (`/etc/resolv.conf` points into `/run`), so no hostname resolved inside the walls. The default policy now reads `/run/systemd/resolve`, `/run/resolvconf`, and NetworkManager's resolver files (test added)
+- UNIX socket paths over 107 bytes failed (D22)
+- Client treated a connection reset as an error instead of "closed"
+- A queued prompt wasn't announced while another was showing
+
+Not done, moved: logging of connections that the kernel refuses (needs a connect interceptor, M6).
 
 ### M4 Flight recorder ✅
 
@@ -177,13 +203,17 @@ They depend on the doorman intercepting file operations.
 
 | # | Issue | Impact | Plan |
 |---|---|---|---|
-| I1 | Go module proxy unreachable from the current development network | Blocks third-party libraries | M4 built on the standard library (D14); M3's terminal UI will be too unless this is resolved |
+| I1 | Go module proxy unreachable from the current development network | Blocks third-party libraries | Everything through M4 is standard library only. Resolve before M5 if the dashboard needs a Go dependency (the web UI itself is npm, built separately) |
 | I2 | ~~Policy file format~~ | | Resolved: JSON (D10) |
-| I3 | Current kernels expose Landlock ABI 8: no pathname-UNIX-socket (ABI 9) or UDP (ABI 10) rules | Those channels aren't confined yet | M3 doorman intercepts `connect`/`sendto`; Landlock rules switch on automatically on newer kernels |
+| I3 | Current kernels expose Landlock ABI 8: no pathname-UNIX-socket (ABI 9) or UDP (ABI 10) rules | UDP, including DNS, is unrestricted, so the proxy is not a complete barrier against a determined program on these kernels. UNIX sockets (for example the Docker socket) are reachable if the path is | Documented in POLICY.md "Limits". Landlock rules switch on automatically on newer kernels. M6: intercept `connect`/`sendto` with seccomp notify |
 | I4 | ~~Leftover processes~~ | | Resolved: D13 |
 | I5 | License not chosen | Release | Decide before v1.0 |
-| I6 | Landlock TCP rules are per port, for every host | A port allow-list is coarse | M3 egress proxy decides per domain |
+| I6 | Landlock TCP rules are per port, for every host | Any port added to `connect` is open to every host, outside the proxy's rules | Strict policy opens none. Documented. Per-host direct connections would need a connect interceptor (M6) |
 | I7 | GlassJail can't run inside another GlassJail session: the kernel allows one seccomp listener per process tree (verified: `EBUSY`) | Running GlassJail's own test suite under GlassJail | The launcher now explains the error. Documented limitation |
+| I8 | Programs that ignore `HTTPS_PROXY` (SSH, database clients, some Node tools) can't reach the network under a proxy policy, and the kernel refuses silently | Confusing failures | By design; documented. M6: log refused connects so `report` can say what was blocked |
+| I9 | Upstream corporate proxies aren't supported: the egress proxy dials destinations directly | Networks that require a proxy | Add an `upstream` option if needed |
+| I10 | Real agent TUIs (Claude Code and others) haven't been run under a strict policy yet | Unknown startup destinations and proxy support in each agent | Test with real agents before the demo (M7/M8); document their required allow rules |
+| I11 | Policy files written by an earlier version keep their old path lists (for example the DNS fix doesn't reach them) | Pre-release only | Documented in POLICY.md; consider a `policy upgrade` before v1.0 |
 
 ## Log
 
@@ -195,4 +225,6 @@ They depend on the doorman intercepting file operations.
   Landlock walls (filesystem, exec, TCP, scoping), env scrubbing, descriptor
   hygiene, leftover cleanup, `policy` commands. M4 completed ahead of M3:
   session recording, `sessions`, `report`, guarded GlassJail state, narrower
-  default policy.
+  default policy. M3 completed: egress proxy with per-destination rules,
+  live approvals through `glassjail watch`, network events in recordings and
+  reports, strict policy profile, and a fix for DNS inside the default walls.
