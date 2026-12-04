@@ -4,7 +4,7 @@
 
 GlassJail runs AI coding agents inside a kernel-enforced sandbox on Linux. Your secrets stay out of reach, new network destinations pause for your approval, and every command, connection, and byte count is recorded in a timeline you can inspect afterwards.
 
-> 🚧 Early development. Design: [docs/PLAN.md](docs/PLAN.md) · Policy reference: [docs/POLICY.md](docs/POLICY.md) · Status: [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)
+> 🚧 Early development. Design: [docs/PLAN.md](docs/PLAN.md) · Policy reference: [docs/POLICY.md](docs/POLICY.md) · Running agents: [docs/AGENTS.md](docs/AGENTS.md) · Status: [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md)
 
 ![A GlassJail session report: blocked and allowed destinations, programs, process tree, and timeline](docs/images/report.png)
 
@@ -40,7 +40,35 @@ $ glassjail watch                              # terminal 2: you
   → allowed always (saved to the policy)
 ```
 
-A program that tries to skip the proxy is stopped by the kernel, and the proxy itself refuses destinations on local or private networks.
+A program that tries to skip the proxy is stopped by the kernel — and told so, rather than failing with an unexplained error:
+
+```console
+glassjail: connect [34540] direct deny  127.0.0.53:53: the policy sends network traffic through GlassJail's proxy
+```
+
+**Set up a project for the tool you use, or work out what it needs.** Profiles come from running each tool and reading the report, so they list what it actually asked for ([details](docs/AGENTS.md)):
+
+```console
+$ glassjail policy init -profile claude   # also: npm, git
+$ glassjail policy profiles               # what each grants, and how it was checked
+```
+
+For anything else, run it once with nothing allowed and ask:
+
+```console
+$ glassjail policy suggest
+Session 20261204-194820-f27f was refused these destinations:
+
+  api.anthropic.com
+
+To allow them, add to network.proxy.allow in the policy:
+    "api.anthropic.com",
+
+Review each one before allowing it: this is a list of what the command
+tried to reach, not a list of what it ought to reach.
+```
+
+`glassjail policy suggest -apply` adds them and approves the updated policy.
 
 **Or answer in the browser.** `glassjail ui` opens a dashboard for the session: what ran, where it connected, and any prompt waiting for you.
 

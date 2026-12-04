@@ -3,7 +3,7 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-05 · **Current milestone:** M6 (Hardening), next up
+**Last updated:** 2026-12-05 · **Current milestone:** M6 (Hardening), in progress
 
 ## Status at a glance
 
@@ -15,7 +15,7 @@ issues. [PLAN.md](PLAN.md) holds the high-level design.
 | M3 Doorman + network | ✅ Done (2026-12-04) | Egress proxy, per-destination rules, live approvals via `glassjail watch` |
 | M4 Flight recorder | ✅ Done (2026-12-04, ahead of M3) | Session store, `sessions`, `report` |
 | M5 Control room | ✅ Done (2026-12-05) | Web dashboard, live approvals in the browser, shareable HTML report |
-| M6 Hardening | ⏭️ Next | Race-free emulation, fuzzing, benchmarks, limitation work |
+| M6 Hardening | 🔄 In progress | Connection interception, agent profiles, `policy suggest` done; fuzzing, benchmarks, emulation remain |
 | M7 Intent vs reality | ⏳ Planned | Agent hook adapters, tool-call attribution |
 | M8 v1.0 | ⏳ Planned | Docs, demo, signed releases |
 
@@ -62,6 +62,13 @@ turns any skip into a failure).
 | D26 | The page's content-security policy allows nothing by default and lists the digest of the page's own inline script instead of permitting inline scripts | The one inline script is the data placeholder; a digest keeps the policy strict |
 | D27 | Live updates drive the prompts immediately, and the grouped panels refresh from the server shortly after any activity | The server already groups destinations and builds the process tree; repeating that in the browser would be a second implementation to keep in step |
 | D28 | The dashboard's own files are served with content types from a table in the binary | The machine's MIME database varies; a stylesheet served as `text/plain` is refused by browsers |
+| D29 | Intercepted calls are decided on their own goroutines, capped at 64 at once | A decision can wait on a person; handling them one at a time would freeze the rest of the sandbox |
+| D30 | `connect(2)` is intercepted when a connection watcher is set, so connections a process opens itself are recorded and decided. Refusals are exact; an approval lets the call continue under the kernel's own rules, and is a statement about what was asked for rather than a guarantee of where the connection ends up (the address lives in the calling process's memory). The walls remain the boundary | Without this, a connection the kernel refused failed inside the command with no explanation — the single worst piece of behaviour the tool had |
+| D31 | The protocol of an intercepted socket is not reported | Borrowing the target's descriptor to ask the kernel worked only some of the time, so the same destination appeared with and without it. The destination and port already say what matters |
+| D32 | The egress proxy has no password. It identifies the process behind each connection and serves only processes inside the sandbox; a caller it cannot identify is served and that is recorded | **npm does not send proxy credentials** — found by running it — and a password protected little, since a process outside the sandbox already has the network. Identity needs no client support and is tighter |
+| D33 | Connections through the proxy and connections opened directly are counted separately in reports, even to the same destination | They say different things about what the command did, and merging them made the record ambiguous |
+| D34 | Tool profiles (`policy init -profile`) contain only what the tool was observed to ask for, each with a note saying what was run to check it. Nothing is included on the strength of documentation | A profile that is wrong is worse than no profile: it either breaks the tool or grants more than needed |
+| D35 | `policy suggest` reads a session's refusals and offers them as rules, with `-apply` to add them | The general answer to "what does this tool need?" for anything without a profile, and it is evidence rather than guesswork |
 
 ## Milestones
 
@@ -206,19 +213,28 @@ Review findings fixed before commit:
 - Program paths rendered as `usr/bin/curl/`: a left-truncation trick moved the leading slash
 - The network panel said "No connections yet" while connections were waiting for approval
 
-### M6 Hardening
+### M6 Hardening 🔄
 
-The milestone that closes out the tracked limitations. In priority order:
+The milestone that closes out the tracked limitations.
 
-- [ ] **I10 first:** run real agents (Claude Code, Gemini CLI, OpenCode) under a strict policy; record the destinations each one needs and ship them as named profiles (`policy init -profile claude`). Nothing else matters if the tool cannot run the agents it is for
-- [ ] **I8/I3:** intercept `connect` and `sendto` with seccomp notify, so connections the kernel refuses are recorded and reported instead of failing silently, and UDP is covered on kernels below Landlock ABI 10
-- [ ] **I6:** per-host decisions for direct TCP, from the same interceptor
-- [ ] Supervisor-side emulation for race-sensitive decisions (D4)
+Done:
+
+- [x] **I10 (was the biggest risk):** real agents run under a strict policy. Claude Code 2.1, npm 9, and git were each run with nothing allowed, and the destinations they asked for were read from the report. Verified profiles ship as `policy init -profile claude|npm|git`, each recording what was run to check it (D34). Findings are in [AGENTS.md](AGENTS.md)
+- [x] **I8:** `connect(2)` interception (D30), so a connection the kernel refuses is recorded with the reason instead of failing silently inside the command. Connections to sockets on this machine are recorded with their paths
+- [x] Decisions handled concurrently (D29), which interception makes necessary: a connection waiting on a person must not stop the rest of the sandbox
+- [x] `policy suggest [-apply]` (D35): the general way to learn what any tool needs
+- [x] Proxy password removed in favour of caller identity (D32), after finding that npm cannot use one
+- [x] Reports and the dashboard show direct connections and local sockets, counted separately from proxied ones (D33)
+
+Remaining:
+
+- [ ] **I3 (partly closed):** a `connect` on a UDP socket is now decided, but packets sent without connecting are not. Intercept `sendto`/`sendmsg` as well, behind a policy option, since it is a far hotter call than `connect`
+- [ ] **I6:** per-host decisions for direct TCP are in place but are not a hard boundary (D30). Supervisor-side emulation would make them one
 - [ ] File-write events and protected paths inside the project (moved from M4)
 - [ ] Additional hard-blocked system calls
 - [ ] **I11:** `policy upgrade` to bring an older policy file up to the current defaults
 - [ ] Fuzz the policy parser and the destination-pattern parser
-- [ ] Benchmarks on real workloads (`npm ci`, `go build`); publish the overhead
+- [ ] Benchmarks on real workloads; publish the overhead (`git status` under the walls measured the same as without, 0.02-0.03 s)
 - [ ] Security review pass over the whole surface
 
 ### M7 Intent vs reality
@@ -239,17 +255,19 @@ The milestone that closes out the tracked limitations. In priority order:
 |---|---|---|---|
 | I1 | Go module proxy unreachable from the current development network | Blocks third-party Go libraries | Resolved in practice: the Go side is standard library only (D14), and the dashboard's npm registry is reachable. Revisit only if a Go dependency becomes necessary |
 | I2 | ~~Policy file format~~ | | Resolved: JSON (D10) |
-| I3 | Current kernels expose Landlock ABI 8: no pathname-UNIX-socket (ABI 9) or UDP (ABI 10) rules | UDP, including DNS, is unrestricted, so the proxy is not a complete barrier against a determined program on these kernels. UNIX sockets (for example the Docker socket) are reachable if the path is | Documented in POLICY.md "Limits". Landlock rules switch on automatically on newer kernels. M6: intercept `connect`/`sendto` with seccomp notify |
+| I3 | Current kernels expose Landlock ABI 8: no pathname-UNIX-socket (ABI 9) or UDP (ABI 10) rules | Partly closed by D30: a `connect` on a UDP socket is decided, and local sockets are recorded. Packets sent without connecting first are still unrestricted on these kernels | Documented in POLICY.md "Limits". Landlock rules switch on automatically on newer kernels. Remaining: intercept `sendto`/`sendmsg` behind an option (it is a much hotter call) |
 | I4 | ~~Leftover processes~~ | | Resolved: D13 |
 | I5 | License not chosen | Release | Decide before v1.0 |
-| I6 | Landlock TCP rules are per port, for every host | Any port added to `connect` is open to every host, outside the proxy's rules | Strict policy opens none. Documented. Per-host direct connections would need a connect interceptor (M6) |
+| I6 | The kernel's port rules are per port, for every host | Narrowed by D30: direct connections are now judged per host, but an approval is not a hard boundary, so a port in `connect` remains reachable on any host by a determined program | Strict policy opens no direct ports. Documented. Supervisor-side emulation would make it a boundary |
 | I7 | GlassJail can't run inside another GlassJail session: the kernel allows one seccomp listener per process tree (verified: `EBUSY`) | Running GlassJail's own test suite under GlassJail | The launcher now explains the error. Documented limitation |
-| I8 | Programs that ignore `HTTPS_PROXY` (SSH, database clients, some Node tools) can't reach the network under a proxy policy, and the kernel refuses silently | Confusing failures | By design; documented. M6: log refused connects so `report` can say what was blocked |
+| I8 | ~~Programs that ignore the proxy settings fail silently~~ | | Resolved: D30 records every refused connection with its reason, live and in the report |
 | I9 | Upstream corporate proxies aren't supported: the egress proxy dials destinations directly | Networks that require a proxy | Add an `upstream` option if needed |
-| I10 | Real agent TUIs (Claude Code and others) have not been run under a strict policy yet | **The biggest open risk:** unknown startup destinations, and unknown proxy support in each agent | First task of M6: run each agent, record what it needs, ship named profiles |
+| I10 | ~~Real agents never run under a strict policy~~ | | Resolved: Claude Code, npm, and git verified; profiles ship (D34) and `policy suggest` (D35) covers the rest. Gemini CLI could not be profiled without credentials, which is noted in AGENTS.md |
 | I11 | Policy files written by an earlier version keep their old path lists (for example the DNS fix does not reach them) | Pre-release only | Documented in POLICY.md; `policy upgrade` in M6 |
 | I12 | A browser screenshot of a live dashboard cannot be taken with a plain headless run: the open event stream means the page never reports itself finished | Only affects capturing images for documentation | Screenshots come from a saved report carrying the live session's own data. Use a devtools-driven capture if live images are ever needed |
-| I13 | The dashboard has no automated browser test; its rendering is checked by hand with screenshots, and only its data and inlining are covered by Go tests | A rendering fault could reach a release | Add a headless browser check in CI during M6 if the dashboard keeps growing |
+| I13 | The dashboard has no automated browser test; its rendering is checked by hand with screenshots, and only its data and inlining are covered by Go tests | A rendering fault could reach a release | Add a headless browser check in CI if the dashboard keeps growing |
+| I14 | The Gemini CLI requires credentials before it makes any request, so its destinations could not be recorded | No verified profile for it | Noted in AGENTS.md with the method to work it out using your own credentials |
+| I15 | Recording every connection attempt is noisy: one request can try every address a name resolves to (one `curl` produced 28 events) | Large recordings on busy sessions; reports list raw addresses when no proxy is used | Live output shows each destination once; reports group with counts. Revisit if recordings grow unreasonably |
 
 ## Log
 
@@ -271,3 +289,12 @@ The milestone that closes out the tracked limitations. In priority order:
   blank page. Added a CI job that rebuilds the dashboard and rejects a stale
   committed build. M6 re-planned around the tracked limitations, with real
   agents under a strict policy as the first task.
+- **2026-12-05 (later):** M6 in progress. Connection interception (D30) closes
+  the worst behaviour the tool had: a refused connection now says why instead
+  of failing silently. Decisions run concurrently (D29) so a prompt cannot
+  freeze the sandbox. Running real agents found two things worth more than the
+  code: npm cannot send proxy credentials, so the proxy now identifies its
+  caller instead (D32); and tools misbehave without their own state directory.
+  Verified profiles for Claude Code, npm, and git, plus `policy suggest` for
+  everything else. Four tracked issues closed (I8, I10, and partly I3 and I6),
+  three new ones recorded (I14, I15, and the pre-existing I13 reclassified).

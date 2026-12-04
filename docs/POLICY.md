@@ -94,6 +94,32 @@ connects to the address it checked.
 It tunnels HTTPS without looking inside, so it sees which host a program talks to
 and how much data moves, never the content.
 
+The proxy needs no password. Requiring one breaks common toolchains (npm, for
+one, does not send proxy credentials), and it would protect little: a process
+outside the sandbox already has the network to itself. Instead the proxy
+identifies the process behind each connection and serves only processes inside
+the sandbox. A caller it cannot identify is served, and that is recorded.
+
+### Connections that skip the proxy
+
+A program can ignore the proxy settings and try to connect on its own. Those
+attempts are intercepted, recorded, and decided:
+
+```console
+glassjail: connect [34540] direct deny  127.0.0.53:53: the policy sends network traffic through GlassJail's proxy
+```
+
+Without this, such a connection just failed inside the command with no
+explanation. Refusals are exact: the call never runs. An approval lets the call
+continue, and the kernel's own port rules still apply to it, so an approval
+cannot widen what the walls allow — but because the address is read from the
+calling process's memory, which that process could change afterwards, an
+approval is a statement about what was asked for rather than a guarantee about
+where the connection ends up. The walls remain the boundary.
+
+Connections to sockets on this machine (a container daemon's, for example) are
+recorded too, with their paths, and listed separately in the report.
+
 ### Approvals
 
 When a destination needs approval, the connection pauses and the prompt goes to
@@ -131,11 +157,14 @@ project's policy file. So GlassJail uses a policy file only if you have approved
 its exact content (the same model as direnv's `allow`):
 
 ```console
-$ glassjail policy init            # write the default policy to .glassjail.json and trust it
-$ glassjail policy init -strict    # same, with all network traffic routed through the egress proxy
-$ glassjail policy show            # see what it allows on this machine, and whether it is trusted
-$ glassjail policy trust           # approve the current content after editing it
-$ glassjail policy forget          # withdraw approval, e.g. after deleting the file on purpose
+$ glassjail policy init                    # write the default policy to .glassjail.json and trust it
+$ glassjail policy init -strict            # same, with all network traffic routed through the egress proxy
+$ glassjail policy init -profile claude    # same, plus what a known tool needs (see docs/AGENTS.md)
+$ glassjail policy profiles                # list the known tool profiles
+$ glassjail policy show                    # see what it allows on this machine, and whether it is trusted
+$ glassjail policy trust                   # approve the current content after editing it
+$ glassjail policy suggest [-apply]        # list what a session was refused, as rules you could add
+$ glassjail policy forget                  # withdraw approval, e.g. after deleting the file on purpose
 ```
 
 - **The policy changes** (by you or by the command): `run` refuses until you
@@ -165,9 +194,9 @@ The default is meant for everyday development:
 
 ## Limits
 
-- **Direct TCP rules are by port only:** allowing port 8080 allows it to any host. That is why the strict policy opens no direct ports. If you add ports to `connect` (for local development servers, say), those ports are reachable on every host, outside the proxy's rules.
-- **Programs that ignore the proxy settings can't reach the network.** Most tools honor `HTTPS_PROXY` (curl, git, npm, pip, Go, and many others). SSH and database protocols don't; they need a `connect` entry for their port.
-- **UDP, including DNS, is not restricted on kernels below Landlock ABI 10.** On those kernels a determined program can still send data over UDP. `glassjail doctor` shows what your kernel covers.
-- **Some protections depend on the kernel.** Pathname UNIX sockets can only be restricted on Landlock ABI 9+. Signal and abstract-socket scoping needs ABI 6.
+- **The kernel's own port rules are by port only:** a port in `connect` is reachable on every host. The destination rules narrow that for connections GlassJail sees, but as described above, an approved connection is not a guarantee about where it ends up. That is why the strict policy opens no direct ports.
+- **Programs that ignore the proxy settings can't reach the network.** Most tools honor `HTTPS_PROXY` (curl, git, npm, pip, Go, and many others); those that don't now get a clear refusal instead of an unexplained failure. SSH and database protocols need a `connect` entry for their port.
+- **UDP, including DNS, is not restricted on kernels below Landlock ABI 10.** A program's `connect` on a UDP socket is intercepted and decided, but one that sends packets without connecting first is not, so on those kernels a determined program can still send data over UDP. `glassjail doctor` shows what your kernel covers.
+- **Some protections depend on the kernel.** Pathname UNIX sockets can only be restricted on Landlock ABI 9+; below that they are recorded but allowed. Signal and abstract-socket scoping needs ABI 6.
 - **GlassJail can't run inside another GlassJail session.** The kernel allows one supervisor per process tree.
 - **Policy files created by an earlier version** keep the path lists they were created with. After upgrading, compare them with `glassjail policy show` or recreate them with `glassjail policy init`.
