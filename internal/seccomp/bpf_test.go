@@ -154,12 +154,63 @@ func TestBuildMasksOnSeveralArguments(t *testing.T) {
 	}
 }
 
+// Blocked calls answer as a kernel without them would, so a library falls
+// back to doing the work with calls that are watched.
+func TestBuildBlockedCalls(t *testing.T) {
+	const ioUringSetup, ioUringEnter = 425, 426
+	prog, err := Build(FilterSpec{
+		Arch:      testArch,
+		RejectX32: true,
+		Notify:    []Trap{{Nr: testExecve}, {Nr: testOpenat, ArgIndex: 2, Mask: writeIntent}},
+		Block:     []uint32{ioUringSetup, ioUringEnter},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		nr   uint32
+		args []uint64
+		want uint32
+	}{
+		{"blocked call", ioUringSetup, nil, RetBlock},
+		{"second blocked call", ioUringEnter, nil, RetBlock},
+		{"watched call still watched", testExecve, nil, RetUserNotif},
+		{"masked call still masked", testOpenat, []uint64{0, 0, oWronly}, RetUserNotif},
+		{"masked call still allowed when reading", testOpenat, []uint64{0, 0, 0}, RetAllow},
+		{"other calls allowed", 777, nil, RetAllow},
+		{"foreign architecture still killed", testExecve, nil, RetKillProcess},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			arch := uint32(testArch)
+			if tt.name == "foreign architecture still killed" {
+				arch = otherArch
+			}
+			got, err := Run(prog, seccompData(tt.nr, arch, tt.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("action = %#x, want %#x", got, tt.want)
+			}
+		})
+	}
+	// The error must be the one a kernel lacking the call would give.
+	if RetBlock&0xffff != 38 {
+		t.Errorf("blocked calls return error %d, want ENOSYS (38)", RetBlock&0xffff)
+	}
+}
+
 func TestBuildRejectsBadSpecs(t *testing.T) {
 	if _, err := Build(FilterSpec{Arch: testArch}); err == nil {
 		t.Error("empty notify list: want error")
 	}
 	if _, err := Build(FilterSpec{Arch: testArch, Notify: []Trap{{Nr: 1, ArgIndex: 9, Mask: 1}}}); err == nil {
 		t.Error("argument index out of range: want error")
+	}
+	if _, err := Build(FilterSpec{Arch: testArch, Notify: traps(5), Block: []uint32{5}}); err == nil {
+		t.Error("a call both watched and blocked: want error")
 	}
 	// A filter so large that its jumps could not reach the verdicts.
 	tooMany := make([]Trap, 300)

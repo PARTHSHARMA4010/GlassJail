@@ -98,6 +98,14 @@ where it should not, rather than one built to defeat the check. Paths
 *outside* the walls are a different matter: those the kernel refuses
 outright.
 
+**One channel had to be closed for any of this to mean anything.** With
+`io_uring`, a program submits file and network work through a shared queue
+and the kernel carries it out without those operations passing through the
+filter — so a program could simply ask io_uring instead. While anything is
+being watched, the three io_uring calls are refused with the error a kernel
+that lacks them gives, which is what libraries check for before falling back
+to ordinary calls. With nothing watched, they behave as they do outside.
+
 ## Network control
 
 With a `network.proxy` section, the command can reach the network only through a
@@ -205,6 +213,7 @@ $ glassjail policy profiles                # list the known tool profiles
 $ glassjail policy show                    # see what it allows on this machine, and whether it is trusted
 $ glassjail policy trust                   # approve the current content after editing it
 $ glassjail policy suggest [-apply]        # list what a session was refused, as rules you could add
+$ glassjail policy upgrade [-apply]        # add entries that later versions put in the built-in policy
 $ glassjail policy forget                  # withdraw approval, e.g. after deleting the file on purpose
 ```
 
@@ -241,4 +250,4 @@ The default is meant for everyday development:
 - **UDP, including DNS, is not restricted on kernels below Landlock ABI 10.** A program's `connect` on a UDP socket is intercepted and decided, but one that sends packets without connecting first is not, so on those kernels a determined program can still send data over UDP. `glassjail doctor` shows what your kernel covers.
 - **Some protections depend on the kernel.** Pathname UNIX sockets can only be restricted on Landlock ABI 9+; below that they are recorded but allowed. Signal and abstract-socket scoping needs ABI 6.
 - **GlassJail can't run inside another GlassJail session.** The kernel allows one supervisor per process tree.
-- **Policy files created by an earlier version** keep the path lists they were created with. After upgrading, compare them with `glassjail policy show` or recreate them with `glassjail policy init`.
+- **Policy files created by an earlier version** keep the path lists they were created with. `glassjail policy upgrade` lists what later versions added and adds it on request, leaving the rest of the file alone.

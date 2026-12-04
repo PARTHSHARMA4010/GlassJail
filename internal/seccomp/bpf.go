@@ -21,9 +21,18 @@ const (
 // Filter return actions (linux/seccomp.h).
 const (
 	RetKillProcess uint32 = 0x80000000
+	RetErrno       uint32 = 0x00050000 // the low 16 bits carry the error number
 	RetUserNotif   uint32 = 0x7fc00000
 	RetAllow       uint32 = 0x7fff0000
 )
+
+// errnoENOSYS is what a blocked call returns: the same answer a kernel
+// without that call would give, so a library detects it and falls back to
+// doing the work with calls that are watched.
+const errnoENOSYS = 38
+
+// RetBlock is the action for calls in FilterSpec.Block.
+const RetBlock = RetErrno | errnoENOSYS
 
 // Field offsets in struct seccomp_data: nr, arch, instruction pointer,
 // then six 64-bit arguments.
@@ -69,6 +78,10 @@ type FilterSpec struct {
 	Arch      uint32 // AUDIT_ARCH_* value of the native architecture
 	RejectX32 bool   // x86-64 only: kill x32-ABI system calls
 	Notify    []Trap
+	// Block names calls that are refused outright, with the error a kernel
+	// that lacked them would give. It is for calls that would otherwise
+	// let a process do watched work unwatched; see sys.BypassSyscalls.
+	Block []uint32
 }
 
 // Build compiles spec into a seccomp program:
@@ -79,6 +92,13 @@ type FilterSpec struct {
 func Build(spec FilterSpec) ([]Instruction, error) {
 	if len(spec.Notify) == 0 {
 		return nil, errors.New("seccomp: the notify list is empty")
+	}
+	for _, nr := range spec.Block {
+		for _, t := range spec.Notify {
+			if t.Nr == nr {
+				return nil, fmt.Errorf("seccomp: syscall %d is both watched and blocked", nr)
+			}
+		}
 	}
 	for _, t := range spec.Notify {
 		if t.Mask != 0 && (t.ArgIndex < 0 || t.ArgIndex > 5) {
@@ -100,9 +120,10 @@ func Build(spec FilterSpec) ([]Instruction, error) {
 		prologue++
 	}
 	dispatch := prologue
-	checks := dispatch + len(spec.Notify) + 1 // +1 for the jump past the checks
+	// +1 for the jump past the checks, which only forward jumps allow.
+	checks := dispatch + len(spec.Notify) + len(spec.Block) + 1
 	allow := checks + 3*masked
-	notify, kill := allow+1, allow+2
+	notify, blocked, kill := allow+1, allow+2, allow+3
 
 	prog := make([]Instruction, 0, kill+1)
 	var tooFar error
@@ -135,7 +156,11 @@ func Build(spec FilterSpec) ([]Instruction, error) {
 		}
 		prog = append(prog, Instruction{Code: opJeqK, K: t.Nr, Jt: jumpTo(target, at)})
 	}
-	prog = append(prog, Instruction{Code: opJmpA, K: uint32(allow - (dispatch + len(spec.Notify) + 1))})
+	for i, nr := range spec.Block {
+		at := dispatch + len(spec.Notify) + i
+		prog = append(prog, Instruction{Code: opJeqK, K: nr, Jt: jumpTo(blocked, at)})
+	}
+	prog = append(prog, Instruction{Code: opJmpA, K: uint32(allow - (checks - 1 + 1))})
 
 	// One check block per masked call: load the argument, keep the bits of
 	// interest, and notify when any of them is set.
@@ -154,6 +179,7 @@ func Build(spec FilterSpec) ([]Instruction, error) {
 	prog = append(prog,
 		Instruction{Code: opRetK, K: RetAllow},
 		Instruction{Code: opRetK, K: RetUserNotif},
+		Instruction{Code: opRetK, K: RetBlock},
 		Instruction{Code: opRetK, K: RetKillProcess},
 	)
 	if tooFar != nil {

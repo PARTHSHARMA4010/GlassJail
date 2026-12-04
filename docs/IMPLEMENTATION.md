@@ -74,6 +74,8 @@ turns any skip into a failure).
 | D38 | Paths are resolved through symbolic links before being matched against the protected list | Otherwise a link planted next to a protected file would be a way around it |
 | D39 | The syscall-number table is checked against the running kernel by a test that calls each one and requires something other than ENOSYS | The numbers differ per architecture and are easy to get wrong; CI then verifies both |
 | D40 | Refused file operations are always recorded; allowed changes are recorded up to 20,000 per session, then counted. Reports list refusals in full and summarise allowed changes by directory | A build changes tens of thousands of files, and that list is not worth its size, while every refusal is |
+| D41 | While anything is watched, the three `io_uring` calls are refused with ENOSYS | io_uring carries out file and network work without it passing through a seccomp filter, so everything that works by watching calls could be walked around by asking io_uring instead. ENOSYS is what libraries check for before falling back to ordinary calls, so refusing with it breaks nothing |
+| D42 | `policy upgrade` lists the entries later versions added to the built-in policy and adds them on request, leaving everything else in the file alone | A policy file keeps whatever it was created with, so one written before the name-lookup fix or protected paths quietly lacks them |
 
 ## Milestones
 
@@ -235,12 +237,13 @@ Done:
 - [x] Fuzzing for the policy parser and the destination-pattern parser; both survived roughly 28 million inputs with no failure
 - [x] Benchmarks, published in POLICY.md: full Go rebuild 4.63 s unsandboxed, 4.64 s inside the walls, 4.94 s with file watching (about 7%); `git status` unchanged
 
+- [x] **A bypass found and closed** (D41): io_uring would have let a process do file and network work without any of it passing through the filter, which would have made the two features above beside the point. Verified against the running kernel by a test
+- [x] **I11:** `policy upgrade` (D42)
+
 Remaining:
 
 - [ ] **I3 (partly closed):** a `connect` on a UDP socket is now decided, but packets sent without connecting are not. Intercept `sendto`/`sendmsg` as well, behind a policy option, since it is a far hotter call than `connect`
-- [ ] **I6:** per-host decisions for direct TCP are in place but are not a hard boundary (D30). Supervisor-side emulation would make them one
-- [ ] Additional hard-blocked system calls
-- [ ] **I11:** `policy upgrade` to bring an older policy file up to the current defaults
+- [ ] **I6/I16:** decisions about paths and hosts inside the walls are not a hard boundary (D30, D37). Supervisor-side emulation would make them one
 - [ ] Security review pass over the whole surface
 
 ### M7 Intent vs reality
@@ -269,7 +272,7 @@ Remaining:
 | I8 | ~~Programs that ignore the proxy settings fail silently~~ | | Resolved: D30 records every refused connection with its reason, live and in the report |
 | I9 | Upstream corporate proxies aren't supported: the egress proxy dials destinations directly | Networks that require a proxy | Add an `upstream` option if needed |
 | I10 | ~~Real agents never run under a strict policy~~ | | Resolved: Claude Code, npm, and git verified; profiles ship (D34) and `policy suggest` (D35) covers the rest. Gemini CLI could not be profiled without credentials, which is noted in AGENTS.md |
-| I11 | Policy files written by an earlier version keep their old path lists (for example the DNS fix does not reach them) | Pre-release only | Documented in POLICY.md; `policy upgrade` in M6 |
+| I11 | ~~Policy files written by an earlier version keep their old path lists~~ | | Resolved: `policy upgrade` (D42) |
 | I12 | A browser screenshot of a live dashboard cannot be taken with a plain headless run: the open event stream means the page never reports itself finished | Only affects capturing images for documentation | Screenshots come from a saved report carrying the live session's own data. Use a devtools-driven capture if live images are ever needed |
 | I13 | The dashboard has no automated browser test; its rendering is checked by hand with screenshots, and only its data and inlining are covered by Go tests | A rendering fault could reach a release | Add a headless browser check in CI if the dashboard keeps growing |
 | I14 | The Gemini CLI requires credentials before it makes any request, so its destinations could not be recorded | No verified profile for it | Noted in AGENTS.md with the method to work it out using your own credentials |
@@ -314,3 +317,9 @@ Remaining:
   the running kernel rather than trusted. Both parsers fuzzed. Benchmarks
   published. One new issue recorded (I16: this protection is not proof against
   a program built to defeat it).
+- **2026-12-05 (end of day):** closed an io_uring bypass (D41) that would have
+  made protected paths and connection watching avoidable, since io_uring work
+  never passes through a seccomp filter. Found by asking what else could reach
+  a file, rather than by a test failing. Added `policy upgrade` (D42), which
+  closes I11. Two items remain in M6: `sendto` interception and a security
+  review pass.

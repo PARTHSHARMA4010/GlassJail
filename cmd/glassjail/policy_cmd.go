@@ -22,6 +22,7 @@ const policyUsage = `Usage:
   glassjail policy profiles                list the known tool profiles
   glassjail policy suggest [-apply] [session]
                                            list the destinations a session was refused, as rules you could add
+  glassjail policy upgrade [-apply] [file] add entries later versions put in the built-in policy
   glassjail policy trust [file]            approve a policy file's current content (default: ./` + policy.FileName + `)
   glassjail policy forget [file]           withdraw approval, e.g. after deleting a policy on purpose
   glassjail policy show  [-policy file] [-project dir]
@@ -44,6 +45,8 @@ func policyCmd(args []string) int {
 		return policyProfiles(os.Stdout)
 	case "suggest":
 		return policySuggest(os.Stdout, args[1:])
+	case "upgrade":
+		return policyUpgrade(os.Stdout, args[1:])
 	case "show":
 		return policyShow(os.Stdout, args[1:])
 	case "-h", "--help", "help":
@@ -113,6 +116,81 @@ func policyTrust(args []string) int {
 		return 2
 	}
 	return trustFile(path)
+}
+
+// policyUpgrade compares a policy file with the built-in policy and offers
+// the entries it lacks. A file keeps whatever it was created with, so one
+// written by an earlier version misses anything added since.
+func policyUpgrade(w io.Writer, args []string) int {
+	fs := flag.NewFlagSet("policy upgrade", flag.ContinueOnError)
+	apply := fs.Bool("apply", false, "add the entries to the file and approve the result")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	path := policy.FileName
+	switch fs.NArg() {
+	case 0:
+	case 1:
+		path = fs.Arg(0)
+	default:
+		fmt.Fprint(os.Stderr, policyUsage)
+		return 2
+	}
+
+	abs, err := policy.Canonical(path)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	content, err := os.ReadFile(abs)
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	p, err := policy.Parse(content)
+	if err != nil {
+		errorf("%s: %v", abs, err)
+		return 1
+	}
+
+	missing := p.MissingFromDefault()
+	if !missing.Any() {
+		fmt.Fprintf(w, "%s already has everything the built-in policy does.\n", abs)
+		return 0
+	}
+	fmt.Fprintf(w, "%s is missing entries the built-in policy has:\n", abs)
+	for _, group := range []struct {
+		label string
+		items []string
+	}{
+		{"read", missing.Read}, {"write", missing.Write},
+		{"execute", missing.Execute}, {"protect", missing.Protect},
+	} {
+		for _, item := range group.items {
+			fmt.Fprintf(w, "  %-8s %s\n", group.label, item)
+		}
+	}
+	fmt.Fprintln(w, "\nNothing is removed, and the rest of the policy is left alone.")
+	if !*apply {
+		fmt.Fprintln(w, "Run again with -apply to add them.")
+		return 0
+	}
+
+	store, err := policy.DefaultTrustStore()
+	if err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	updated := policy.JSON(p.AddMissing(missing))
+	if _, err := store.Replace(abs, policy.Digest(content), updated); err != nil {
+		errorf("%v", err)
+		return 1
+	}
+	fmt.Fprintf(w, "Updated and approved %s\n", abs)
+	return 0
 }
 
 // policyProfiles lists the known tool profiles and how each was checked.

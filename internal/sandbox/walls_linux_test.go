@@ -50,6 +50,11 @@ func runHelper(spec string) int {
 		if c, err = net.DialTimeout("unix", arg, 5*time.Second); err == nil {
 			c.Close()
 		}
+	case "iouring":
+		// Report the error the kernel gives, so the test can tell a
+		// refusal from whatever this kernel would normally answer.
+		_, _, errno := syscall.Syscall(uintptr(sys.SysIoUringSetup), 1, 0, 0)
+		return int(errno)
 	case "delete":
 		err = os.Remove(arg)
 	case "rename":

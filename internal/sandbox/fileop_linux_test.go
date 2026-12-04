@@ -209,6 +209,60 @@ func TestProtectedPathsAreRefused(t *testing.T) {
 	}
 }
 
+// io_uring would let a process do file and network work without those
+// operations passing through the filter, so it is refused while anything is
+// watched — with the error a kernel without it gives, so libraries fall
+// back to ordinary calls.
+func TestIoUringIsRefusedWhileWatching(t *testing.T) {
+	kerneltest.Require(t, kernel.Probe().SeccompNotif, "seccomp user-notify")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	available := ioUringSetupErrno()
+	if available == syscall.ENOSYS {
+		t.Skip("this kernel has no io_uring")
+	}
+
+	// Watched: the call must answer as a kernel without io_uring would.
+	r := runWith(t, Options{
+		Argv:   []string{exe},
+		Env:    []string{helperEnv + "=iouring", "GORACE=atexit_sleep_ms=0"},
+		OnFile: func(FileOp) FileVerdict { return FileVerdict{Allow: true} },
+	})
+	if r.code != int(syscall.ENOSYS) {
+		t.Errorf("while watching files: helper reported errno %d, want ENOSYS (%d)\nstderr: %s",
+			r.code, syscall.ENOSYS, r.stderr)
+	}
+
+	// Watching connections alone is enough reason to refuse it too.
+	r = runWith(t, Options{
+		Argv:      []string{exe},
+		Env:       []string{helperEnv + "=iouring", "GORACE=atexit_sleep_ms=0"},
+		OnConnect: func(ConnectAttempt) ConnectVerdict { return ConnectVerdict{Allow: true} },
+	})
+	if r.code != int(syscall.ENOSYS) {
+		t.Errorf("while watching connections: helper reported errno %d, want ENOSYS", r.code)
+	}
+
+	// Watching nothing changes nothing: the call behaves as it does outside.
+	r = runWith(t, Options{
+		Argv: []string{exe},
+		Env:  []string{helperEnv + "=iouring", "GORACE=atexit_sleep_ms=0"},
+	})
+	if r.code == int(syscall.ENOSYS) {
+		t.Errorf("with nothing watched, io_uring was refused anyway; it should behave as outside (errno %d)", available)
+	}
+}
+
+// ioUringSetupErrno calls io_uring_setup with arguments that cannot
+// succeed, and returns the error, which is ENOSYS where it does not exist.
+func ioUringSetupErrno() syscall.Errno {
+	_, _, errno := syscall.Syscall(uintptr(sys.SysIoUringSetup), 1, 0, 0)
+	return errno
+}
+
 func TestFileOpReportsUnreadableOperations(t *testing.T) {
 	op := FileOp{Pid: 7, Kind: FileWrite, Err: errors.New("gone")}
 	e := op.Event(FileVerdict{Reason: "the operation could not be read"})

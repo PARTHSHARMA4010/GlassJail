@@ -87,6 +87,50 @@ func WithProfiles(names ...string) (*Policy, error) {
 	return p, nil
 }
 
+// Missing lists the entries the built-in policy has that p lacks. A policy
+// file written by an earlier version keeps whatever it was created with, so
+// this is how to see what later versions added.
+type Missing struct {
+	Read, Write, Execute, Protect []string
+}
+
+// Any reports whether anything is missing.
+func (m Missing) Any() bool {
+	return len(m.Read)+len(m.Write)+len(m.Execute)+len(m.Protect) > 0
+}
+
+// MissingFromDefault compares p with the built-in policy.
+func (p *Policy) MissingFromDefault() Missing {
+	d := Default()
+	return Missing{
+		Read:    absent(d.Filesystem.Read, p.Filesystem.Read),
+		Write:   absent(d.Filesystem.Write, p.Filesystem.Write),
+		Execute: absent(d.Filesystem.Execute, p.Filesystem.Execute),
+		Protect: absent(d.Filesystem.Protect, p.Filesystem.Protect),
+	}
+}
+
+// AddMissing returns p with the missing entries added, changing nothing else.
+func (p *Policy) AddMissing(m Missing) *Policy {
+	out := *p
+	out.Filesystem.Read = appendNew(slices.Clone(p.Filesystem.Read), m.Read...)
+	out.Filesystem.Write = appendNew(slices.Clone(p.Filesystem.Write), m.Write...)
+	out.Filesystem.Execute = appendNew(slices.Clone(p.Filesystem.Execute), m.Execute...)
+	out.Filesystem.Protect = appendNew(slices.Clone(p.Filesystem.Protect), m.Protect...)
+	return &out
+}
+
+// absent returns the entries of want that have is lacks.
+func absent(want, has []string) []string {
+	var out []string
+	for _, item := range want {
+		if !slices.Contains(has, item) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 func appendNew(list []string, items ...string) []string {
 	for _, item := range items {
 		if !slices.Contains(list, item) {

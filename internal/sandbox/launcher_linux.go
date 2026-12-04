@@ -147,9 +147,15 @@ func filterSpec(watchConnections, watchFiles bool) seccomp.FilterSpec {
 		traps, _ := fileTraps()
 		notify = append(notify, traps...)
 	}
-	return seccomp.FilterSpec{
+	spec := seccomp.FilterSpec{
 		Arch:      sys.AuditArch,
 		RejectX32: sys.RejectX32,
 		Notify:    notify,
 	}
+	// Watching calls is pointless if a process can do the same work
+	// through a channel that bypasses them.
+	if watchConnections || watchFiles {
+		spec.Block = sys.BypassSyscalls
+	}
+	return spec
 }

@@ -149,32 +149,64 @@ func (s *TrustStore) AmendProxy(path, wantDigest, pattern string, allow bool) (s
 		return "", fmt.Errorf("pattern %q makes the policy invalid: %w", pattern, err)
 	}
 
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", fmt.Errorf("policy: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".glassjail-policy-*")
-	if err != nil {
-		return "", fmt.Errorf("policy: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(out); err != nil {
-		tmp.Close()
-		return "", fmt.Errorf("policy: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("policy: %w", err)
-	}
-	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
-		return "", fmt.Errorf("policy: %w", err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return "", fmt.Errorf("policy: %w", err)
+	if err := writeFileKeepingMode(path, out); err != nil {
+		return "", err
 	}
 	if err := s.Trust(path, out); err != nil {
 		return "", err
 	}
 	return Digest(out), nil
+}
+
+// Replace writes content as the policy file at path and trusts it,
+// refusing unless the file still holds the content wantDigest identifies.
+// It returns the digest of what it wrote.
+func (s *TrustStore) Replace(path, wantDigest string, content []byte) (string, error) {
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("policy: %w", err)
+	}
+	if Digest(current) != wantDigest {
+		return "", errors.New("the policy file changed since it was read; review it with 'glassjail policy show' and try again")
+	}
+	if _, err := Parse(content); err != nil {
+		return "", err
+	}
+	if err := writeFileKeepingMode(path, content); err != nil {
+		return "", err
+	}
+	if err := s.Trust(path, content); err != nil {
+		return "", err
+	}
+	return Digest(content), nil
+}
+
+// writeFileKeepingMode replaces a file's contents without changing its
+// permissions, by writing beside it and renaming into place.
+func writeFileKeepingMode(path string, content []byte) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".glassjail-policy-*")
+	if err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(content); err != nil {
+		tmp.Close()
+		return fmt.Errorf("policy: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	return nil
 }
 
 // Has reports whether the store has an entry for path.

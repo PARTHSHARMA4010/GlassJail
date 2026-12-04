@@ -20,8 +20,29 @@ const (
 	SysLandlockRestrictSelf  = 446
 )
 
+// BypassSyscalls are calls that would let a process do watched work
+// unwatched, and so are refused outright while anything is being watched.
+//
+// io_uring is the one that matters: a program submits file and network
+// operations through a shared queue, and the kernel carries them out
+// without those operations passing through a seccomp filter. Every
+// protection that works by watching calls would be beside the point if a
+// program could simply ask io_uring instead. Refused with the error a
+// kernel without io_uring gives, so libraries fall back to ordinary calls.
+var BypassSyscalls = []uint32{
+	SysIoUringSetup,
+	SysIoUringEnter,
+	SysIoUringRegister,
+}
+
 const (
 	SysCloseRange = 436
+
+	// Numbers assigned after the architectures were unified, so they are
+	// the same everywhere.
+	SysIoUringSetup    = 425
+	SysIoUringEnter    = 426
+	SysIoUringRegister = 427
 
 	prSetChildSubreaper = 36     // PR_SET_CHILD_SUBREAPER
 	prSetNoNewPrivs     = 38     // PR_SET_NO_NEW_PRIVS
