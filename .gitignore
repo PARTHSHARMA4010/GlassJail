@@ -1,0 +1,21 @@
+# Build output
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# Frontend
+node_modules/
+web/dist/
+
+# Local data and secrets
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+
+# OS / editor
+.DS_Store
+.idea/
