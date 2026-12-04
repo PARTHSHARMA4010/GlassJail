@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -20,8 +19,6 @@ import (
 	"github.com/PARTHSHARMA4010/GlassJail/internal/approve"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/hostrule"
 )
-
-const token = "test-token"
 
 type eventLog struct {
 	mu     sync.Mutex
@@ -81,24 +78,16 @@ func startProxy(t *testing.T, cfg Config) (addr string, events *eventLog) {
 	return ln.Addr().String(), events
 }
 
-func basicAuth(pass string) string {
-	return "Basic " + base64.StdEncoding.EncodeToString([]byte("glassjail:"+pass))
-}
-
 // connectVia sends a CONNECT request and returns the response and the open
 // connection, positioned after the response headers.
-func connectVia(t *testing.T, proxy, target, pass, trailing string) (*http.Response, net.Conn, *bufio.Reader) {
+func connectVia(t *testing.T, proxy, target, trailing string) (*http.Response, net.Conn, *bufio.Reader) {
 	t.Helper()
 	c, err := net.Dial("tcp", proxy)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { c.Close() })
-	auth := ""
-	if pass != "" {
-		auth = "Proxy-Authorization: " + basicAuth(pass) + "\r\n"
-	}
-	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n%s", target, target, auth, trailing)
+	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n%s", target, target, trailing)
 	br := bufio.NewReader(c)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
@@ -141,9 +130,9 @@ func TestTunnelEndToEnd(t *testing.T) {
 	port := upstream.Listener.Addr().(*net.TCPAddr).Port
 
 	addr, events := startProxy(t, Config{
-		Rules: mustRules(t, []string{"allowed.test:*"}, nil, "deny"), Token: token, AllowPrivate: true,
+		Rules: mustRules(t, []string{"allowed.test:*"}, nil, "deny"), AllowPrivate: true,
 	})
-	proxyURL, _ := url.Parse("http://glassjail:" + token + "@" + addr)
+	proxyURL, _ := url.Parse("http://" + addr)
 	client := &http.Client{Transport: &http.Transport{
 		Proxy:           http.ProxyURL(proxyURL),
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // test certificate
@@ -169,8 +158,8 @@ func TestTunnelEndToEnd(t *testing.T) {
 
 func TestEarlyBytesAfterConnectReachUpstream(t *testing.T) {
 	port := echoServer(t)
-	addr, _ := startProxy(t, Config{Rules: mustRules(t, []string{"echo.test:*"}, nil, "deny"), Token: token, AllowPrivate: true})
-	resp, c, br := connectVia(t, addr, fmt.Sprintf("echo.test:%d", port), token, "early-bytes")
+	addr, _ := startProxy(t, Config{Rules: mustRules(t, []string{"echo.test:*"}, nil, "deny"), AllowPrivate: true})
+	resp, c, br := connectVia(t, addr, fmt.Sprintf("echo.test:%d", port), "early-bytes")
 	if resp.StatusCode != 200 {
 		t.Fatalf("status = %d", resp.StatusCode)
 	}
@@ -183,10 +172,10 @@ func TestEarlyBytesAfterConnectReachUpstream(t *testing.T) {
 
 func TestDeniedByRule(t *testing.T) {
 	addr, events := startProxy(t, Config{
-		Rules: mustRules(t, []string{"*.good.test"}, []string{"bad.good.test"}, "deny"), Token: token, AllowPrivate: true,
+		Rules: mustRules(t, []string{"*.good.test"}, []string{"bad.good.test"}, "deny"), AllowPrivate: true,
 	})
 	for _, host := range []string{"bad.good.test", "other.test"} {
-		resp, _, _ := connectVia(t, addr, host+":443", token, "")
+		resp, _, _ := connectVia(t, addr, host+":443", "")
 		if resp.StatusCode != http.StatusForbidden {
 			t.Errorf("%s: status = %d, want 403", host, resp.StatusCode)
 		}
@@ -202,19 +191,73 @@ func TestDeniedByRule(t *testing.T) {
 	}
 }
 
-func TestProxyAuthentication(t *testing.T) {
+// The proxy needs no password, because requiring one breaks common
+// toolchains. Instead it serves only processes it identifies as being
+// inside the sandbox, and serves callers it cannot identify.
+func TestOnlySandboxedCallersAreServed(t *testing.T) {
 	port := echoServer(t)
-	addr, _ := startProxy(t, Config{Rules: mustRules(t, []string{"echo.test:*"}, nil, "deny"), Token: token, AllowPrivate: true})
 	target := fmt.Sprintf("echo.test:%d", port)
-	for name, pass := range map[string]string{"missing": "", "wrong": "nope"} {
-		resp, _, _ := connectVia(t, addr, target, pass, "")
-		if resp.StatusCode != http.StatusProxyAuthRequired || resp.Header.Get("Proxy-Authenticate") == "" {
-			t.Errorf("%s token: status = %d, want 407 with a challenge", name, resp.StatusCode)
+	rules := func() Config {
+		return Config{Rules: mustRules(t, []string{"echo.test:*"}, nil, "deny"), AllowPrivate: true}
+	}
+
+	t.Run("caller inside the sandbox", func(t *testing.T) {
+		cfg := rules()
+		cfg.Identify = func(netip.AddrPort) Caller { return Caller{Pid: 7, Cmd: "curl", Known: true, InSandbox: true} }
+		addr, _ := startProxy(t, cfg)
+		if resp, _, _ := connectVia(t, addr, target, ""); resp.StatusCode != 200 {
+			t.Errorf("status = %d, want 200", resp.StatusCode)
 		}
-	}
-	if resp, _, _ := connectVia(t, addr, target, token, ""); resp.StatusCode != 200 {
-		t.Errorf("right token: status = %d, want 200", resp.StatusCode)
-	}
+	})
+
+	t.Run("caller outside the sandbox", func(t *testing.T) {
+		cfg := rules()
+		cfg.Identify = func(netip.AddrPort) Caller { return Caller{Pid: 9, Cmd: "other", Known: true} }
+		addr, _ := startProxy(t, cfg)
+		resp, _, _ := connectVia(t, addr, target, "")
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("status = %d, want 403", resp.StatusCode)
+		}
+		if msg := body(t, resp); !strings.Contains(msg, "only the command it is sandboxing") {
+			t.Errorf("message = %q", msg)
+		}
+	})
+
+	t.Run("caller that cannot be identified", func(t *testing.T) {
+		cfg := rules()
+		cfg.Identify = func(netip.AddrPort) Caller { return Caller{} }
+		addr, _ := startProxy(t, cfg)
+		if resp, _, _ := connectVia(t, addr, target, ""); resp.StatusCode != 200 {
+			t.Errorf("status = %d, want 200: an unidentified caller is still served", resp.StatusCode)
+		}
+	})
+
+	t.Run("the prompt names the caller", func(t *testing.T) {
+		broker := approve.NewBroker(time.Minute)
+		cfg := Config{Rules: mustRules(t, nil, nil, "ask"), Broker: broker, AllowPrivate: true}
+		cfg.Identify = func(netip.AddrPort) Caller {
+			return Caller{Pid: 4242, Cmd: "curl https://ask.test/", Known: true, InSandbox: true}
+		}
+		addr, _ := startProxy(t, cfg)
+		go func() {
+			for range 5000 {
+				if pend, unsub := broker.Subscribe(func(approve.Request) {}, func(approve.Request, approve.Answer, string) {}); len(pend) > 0 {
+					unsub()
+					if pend[0].Proc == nil || pend[0].Proc.Pid != 4242 {
+						t.Errorf("prompt process = %+v, want pid 4242", pend[0].Proc)
+					}
+					broker.Respond(pend[0].ID, approve.Answer{Allow: false, Scope: approve.ScopeOnce})
+					return
+				} else {
+					unsub()
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		if resp, _, _ := connectVia(t, addr, target, ""); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("status = %d, want 403", resp.StatusCode)
+		}
+	})
 }
 
 func TestPlainHTTPForwarding(t *testing.T) {
@@ -226,8 +269,8 @@ func TestPlainHTTPForwarding(t *testing.T) {
 	defer upstream.Close()
 	port := upstream.Listener.Addr().(*net.TCPAddr).Port
 
-	addr, events := startProxy(t, Config{Rules: mustRules(t, []string{"web.test:*"}, nil, "deny"), Token: token, AllowPrivate: true})
-	proxyURL, _ := url.Parse("http://glassjail:" + token + "@" + addr)
+	addr, events := startProxy(t, Config{Rules: mustRules(t, []string{"web.test:*"}, nil, "deny"), AllowPrivate: true})
+	proxyURL, _ := url.Parse("http://" + addr)
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
 
 	resp, err := client.Get(fmt.Sprintf("http://web.test:%d/some/path", port))
@@ -257,7 +300,7 @@ func TestPlainHTTPForwarding(t *testing.T) {
 func TestAskFlow(t *testing.T) {
 	port := echoServer(t)
 	broker := approve.NewBroker(time.Minute)
-	addr, events := startProxy(t, Config{Rules: mustRules(t, nil, nil, "ask"), Broker: broker, Token: token, AllowPrivate: true})
+	addr, events := startProxy(t, Config{Rules: mustRules(t, nil, nil, "ask"), Broker: broker, AllowPrivate: true})
 
 	answer := func(allow bool, scope approve.Scope) {
 		for range 5000 {
@@ -275,7 +318,7 @@ func TestAskFlow(t *testing.T) {
 	target := fmt.Sprintf("ask.test:%d", port)
 
 	go answer(true, approve.ScopeSession)
-	resp, c, _ := connectVia(t, addr, target, token, "")
+	resp, c, _ := connectVia(t, addr, target, "")
 	if resp.StatusCode != 200 {
 		t.Fatalf("approved: status = %d", resp.StatusCode)
 	}
@@ -285,12 +328,12 @@ func TestAskFlow(t *testing.T) {
 	}
 
 	// The session decision answers the next connection without asking.
-	if resp, _, _ := connectVia(t, addr, target, token, ""); resp.StatusCode != 200 {
+	if resp, _, _ := connectVia(t, addr, target, ""); resp.StatusCode != 200 {
 		t.Errorf("remembered approval: status = %d", resp.StatusCode)
 	}
 
 	go answer(false, approve.ScopeOnce)
-	resp, _, _ = connectVia(t, addr, fmt.Sprintf("refused.test:%d", port), token, "")
+	resp, _, _ = connectVia(t, addr, fmt.Sprintf("refused.test:%d", port), "")
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body(t, resp), "denied once") {
 		t.Errorf("refused: status = %d", resp.StatusCode)
 	}
@@ -298,9 +341,9 @@ func TestAskFlow(t *testing.T) {
 
 func TestAskTimeoutDenies(t *testing.T) {
 	addr, events := startProxy(t, Config{
-		Rules: mustRules(t, nil, nil, "ask"), Broker: approve.NewBroker(30 * time.Millisecond), Token: token, AllowPrivate: true,
+		Rules: mustRules(t, nil, nil, "ask"), Broker: approve.NewBroker(30 * time.Millisecond), AllowPrivate: true,
 	})
-	resp, _, _ := connectVia(t, addr, "nobody.test:443", token, "")
+	resp, _, _ := connectVia(t, addr, "nobody.test:443", "")
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body(t, resp), "no answer in time") {
 		t.Errorf("status = %d", resp.StatusCode)
 	}
@@ -310,8 +353,8 @@ func TestAskTimeoutDenies(t *testing.T) {
 }
 
 func TestAskWithoutBrokerDenies(t *testing.T) {
-	addr, _ := startProxy(t, Config{Rules: mustRules(t, nil, nil, "ask"), Token: token, AllowPrivate: true})
-	resp, _, _ := connectVia(t, addr, "x.test:443", token, "")
+	addr, _ := startProxy(t, Config{Rules: mustRules(t, nil, nil, "ask"), AllowPrivate: true})
+	resp, _, _ := connectVia(t, addr, "x.test:443", "")
 	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body(t, resp), "no approver") {
 		t.Errorf("status = %d", resp.StatusCode)
 	}
@@ -320,10 +363,10 @@ func TestAskWithoutBrokerDenies(t *testing.T) {
 func TestLocalAndPrivateDestinationsAreRefused(t *testing.T) {
 	port := echoServer(t)
 	addr, events := startProxy(t, Config{
-		Rules: mustRules(t, []string{"*:*"}, nil, "deny"), Token: token, // allowed by rule, still refused
+		Rules: mustRules(t, []string{"*:*"}, nil, "deny"), // allowed by rule, still refused
 	})
 	for _, host := range []string{"names-a-local-host.test", "127.0.0.1", "169.254.169.254", "10.1.2.3", "::1", "100.64.0.1"} {
-		resp, _, _ := connectVia(t, addr, net.JoinHostPort(host, fmt.Sprint(port)), token, "")
+		resp, _, _ := connectVia(t, addr, net.JoinHostPort(host, fmt.Sprint(port)), "")
 		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body(t, resp), "local or private") {
 			t.Errorf("%s: status = %d, want 403 for a local or private address", host, resp.StatusCode)
 		}
@@ -335,10 +378,10 @@ func TestLocalAndPrivateDestinationsAreRefused(t *testing.T) {
 
 func TestResolutionFailureIsBadGateway(t *testing.T) {
 	addr, events := startProxy(t, Config{
-		Rules: mustRules(t, []string{"*:*"}, nil, "deny"), Token: token, AllowPrivate: true,
+		Rules: mustRules(t, []string{"*:*"}, nil, "deny"), AllowPrivate: true,
 		Lookup: func(context.Context, string) ([]netip.Addr, error) { return nil, fmt.Errorf("no such host") },
 	})
-	resp, _, _ := connectVia(t, addr, "gone.test:443", token, "")
+	resp, _, _ := connectVia(t, addr, "gone.test:443", "")
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("status = %d, want 502", resp.StatusCode)
 	}
@@ -348,13 +391,12 @@ func TestResolutionFailureIsBadGateway(t *testing.T) {
 }
 
 func TestMalformedRequests(t *testing.T) {
-	addr, _ := startProxy(t, Config{Rules: mustRules(t, []string{"*:*"}, nil, "deny"), Token: token, AllowPrivate: true})
-	auth := "Proxy-Authorization: " + basicAuth(token) + "\r\n"
+	addr, _ := startProxy(t, Config{Rules: mustRules(t, []string{"*:*"}, nil, "deny"), AllowPrivate: true})
 	for name, req := range map[string]string{
-		"origin-form request":  "GET / HTTP/1.1\r\nHost: x\r\n" + auth + "\r\n",
-		"CONNECT without port": "CONNECT example.test HTTP/1.1\r\nHost: example.test\r\n" + auth + "\r\n",
-		"https absolute-form":  "GET https://example.test/ HTTP/1.1\r\nHost: example.test\r\n" + auth + "\r\n",
-		"bad port":             "GET http://example.test:99999/ HTTP/1.1\r\nHost: example.test\r\n" + auth + "\r\n",
+		"origin-form request":  "GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+		"CONNECT without port": "CONNECT example.test HTTP/1.1\r\nHost: example.test\r\n\r\n",
+		"https absolute-form":  "GET https://example.test/ HTTP/1.1\r\nHost: example.test\r\n\r\n",
+		"bad port":             "GET http://example.test:99999/ HTTP/1.1\r\nHost: example.test\r\n\r\n",
 	} {
 		c, err := net.Dial("tcp", addr)
 		if err != nil {

@@ -2,11 +2,12 @@
 
 package egress
 
-import (
-	"net/netip"
+import "net/netip"
 
-	"github.com/PARTHSHARMA4010/GlassJail/internal/approve"
-)
+// IdentifyCaller cannot identify callers outside Linux.
+func IdentifyCaller(client, proxyAddr netip.AddrPort, supervisor int) Caller {
+	return Caller{}
+}
 
-// ProcessFor is unavailable outside Linux.
-func ProcessFor(client, proxyAddr netip.AddrPort) *approve.Process { return nil }
+// ProcessFor cannot name the caller outside Linux.
+func ProcessFor(client, proxyAddr netip.AddrPort) *Caller { return nil }

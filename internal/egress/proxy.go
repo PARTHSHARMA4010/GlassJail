@@ -8,8 +8,6 @@ package egress
 
 import (
 	"context"
-	"crypto/subtle"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -18,7 +16,6 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,18 +33,16 @@ const (
 type Config struct {
 	Rules  *hostrule.Rules
 	Broker *approve.Broker // answers "ask" destinations; nil denies them
-	// Token, when set, must be supplied as the password in the proxy URL
-	// (http://glassjail:TOKEN@127.0.0.1:PORT), so other local users and
-	// processes that don't know it can't borrow the proxy.
-	Token string
 	// AllowPrivate permits destinations that resolve to loopback, private,
 	// or link-local addresses. They are refused by default.
 	AllowPrivate bool
 	// OnEvent receives decisions and connection ends. It may be called
 	// from several goroutines at once.
 	OnEvent func(Event)
-	// Attribute names the program that owns a client connection; optional.
-	Attribute func(client netip.AddrPort) *approve.Process
+	// Identify names the process behind a connection to the proxy. A
+	// process it identifies as outside the sandbox is refused; see Caller.
+	// Optional: without it, every caller is treated as unidentified.
+	Identify func(client netip.AddrPort) Caller
 	// Lookup resolves a host name; defaults to the system resolver.
 	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 }
@@ -132,9 +127,8 @@ func (p *Proxy) emit(e Event) {
 
 // ServeHTTP handles proxy requests.
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !p.authenticated(r) {
-		w.Header().Set("Proxy-Authenticate", `Basic realm="glassjail"`)
-		http.Error(w, "GlassJail: proxy authentication required", http.StatusProxyAuthRequired)
+	if caller := p.caller(r); caller.Known && !caller.InSandbox {
+		http.Error(w, "GlassJail: this proxy serves only the command it is sandboxing", http.StatusForbidden)
 		return
 	}
 	switch {
@@ -147,20 +141,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *Proxy) authenticated(r *http.Request) bool {
-	if p.cfg.Token == "" {
-		return true
+// caller identifies the process behind a request, if it can.
+func (p *Proxy) caller(r *http.Request) Caller {
+	if p.cfg.Identify == nil {
+		return Caller{}
 	}
-	auth, ok := strings.CutPrefix(r.Header.Get("Proxy-Authorization"), "Basic ")
-	if !ok {
-		return false
-	}
-	raw, err := base64.StdEncoding.DecodeString(auth)
+	client, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
-		return false
+		return Caller{}
 	}
-	_, pass, ok := strings.Cut(string(raw), ":")
-	return ok && subtle.ConstantTimeCompare([]byte(pass), []byte(p.cfg.Token)) == 1
+	return p.cfg.Identify(client)
 }
 
 type verdict struct {
@@ -171,12 +161,7 @@ type verdict struct {
 
 // decide applies the rules, asking for approval when they say so.
 func (p *Proxy) decide(r *http.Request, host string, port int, method string) verdict {
-	var proc *approve.Process
-	if p.cfg.Attribute != nil {
-		if client, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
-			proc = p.cfg.Attribute(client)
-		}
-	}
+	proc := p.caller(r).Process()
 	action, rule := p.cfg.Rules.Decide(host, port)
 	switch action {
 	case hostrule.Allow:
@@ -337,7 +322,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, denyMessage(host, port, v.reason), http.StatusForbidden)
 		return
 	}
-	r.Header.Del("Proxy-Authorization")
+	r.Header.Del("Proxy-Authorization") // never pass a credential on to the destination
 	p.rp.ServeHTTP(w, r)
 }
 
