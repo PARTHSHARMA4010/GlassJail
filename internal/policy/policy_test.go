@@ -26,6 +26,37 @@ func TestDefaultIsValid(t *testing.T) {
 	}
 }
 
+func TestDefaultKeepsPrivateDirsUnreachable(t *testing.T) {
+	ctx := Context{Project: "/work/app", Home: "/home/dev"}
+	r, err := Default().Resolve(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{
+		"/home/dev/.ssh",
+		"/home/dev/.aws",
+		"/home/dev/.config/gh",
+		"/home/dev/.config/glassjail",             // trusted-policy list
+		"/home/dev/.local/state/glassjail",        // session recordings
+		"/home/dev/.local/share/keyrings",         // desktop keyrings
+		"/home/dev/.local/share/password-store",   // pass
+		"/home/dev/.mozilla",                      // browser profiles
+		"/home/dev/.config/google-chrome/Default", // browser profiles
+		"/home/dev/.docker",                       // registry credentials
+		"/home/dev/.kube",                         // cluster credentials
+		"/home/dev/.gnupg",                        // signing keys
+		"/home/dev/.netrc",                        // HTTP credentials
+		"/home/dev/.npmrc",                        // registry tokens
+		"/home/dev/.git-credentials",              // git credentials
+		"/home/dev/.bash_history",                 // shell history
+		"/home/dev/other-project",                 // other repositories
+	} {
+		if p, ok := r.AnyCovers(dir); ok {
+			t.Errorf("default policy reaches %s through %s", dir, p)
+		}
+	}
+}
+
 func TestParseRejects(t *testing.T) {
 	tests := map[string]string{
 		"unknown field":      `{"version":1,"filesytem":{}}`,

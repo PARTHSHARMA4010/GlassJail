@@ -198,9 +198,23 @@ func expandAll(paths []string, ctx Context) []string {
 // WriteCovers returns the first write path granting access to dir (dir
 // itself or one of its ancestors).
 func (r *Resolved) WriteCovers(dir string) (string, bool) {
-	for _, w := range r.Write {
-		if w == "/" || dir == w || strings.HasPrefix(dir, w+string(filepath.Separator)) {
-			return w, true
+	return covers(r.Write, dir)
+}
+
+// AnyCovers returns the first path in any list granting access to dir.
+func (r *Resolved) AnyCovers(dir string) (string, bool) {
+	for _, list := range [][]string{r.Write, r.Execute, r.Read} {
+		if p, ok := covers(list, dir); ok {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+func covers(paths []string, dir string) (string, bool) {
+	for _, p := range paths {
+		if p == "/" || dir == p || strings.HasPrefix(dir, p+string(filepath.Separator)) {
+			return p, true
 		}
 	}
 	return "", false

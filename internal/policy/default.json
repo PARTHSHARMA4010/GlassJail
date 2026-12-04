@@ -28,7 +28,8 @@
       "/lib64",
       "/opt",
       "/tmp",
-      "~/.local",
+      "~/.local/bin",
+      "~/.local/lib",
       "~/.rustup"
     ]
   },
