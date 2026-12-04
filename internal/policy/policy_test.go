@@ -26,6 +26,31 @@ func TestDefaultIsValid(t *testing.T) {
 	}
 }
 
+// /etc/resolv.conf is usually a symlink into /run; without read access to its
+// target the confined command cannot look up host names at all.
+func TestDefaultCanReadResolverConfiguration(t *testing.T) {
+	r, err := Default().Resolve(Context{Project: "/work/app", Home: "/home/dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		"/etc/resolv.conf",
+		"/run/systemd/resolve/stub-resolv.conf",
+		"/run/resolvconf/resolv.conf",
+		"/run/NetworkManager/resolv.conf",
+	} {
+		if _, ok := covers(r.Read, path); !ok {
+			t.Errorf("default policy cannot read %s", path)
+		}
+	}
+	// Only the resolver settings, not the rest of /run.
+	for _, path := range []string{"/run/user/1000/bus", "/run/docker.sock", "/run/NetworkManager/devices"} {
+		if p, ok := r.AnyCovers(path); ok {
+			t.Errorf("default policy reaches %s through %s", path, p)
+		}
+	}
+}
+
 func TestDefaultKeepsPrivateDirsUnreachable(t *testing.T) {
 	ctx := Context{Project: "/work/app", Home: "/home/dev"}
 	r, err := Default().Resolve(ctx)
@@ -221,6 +246,113 @@ func TestLoad(t *testing.T) {
 	}
 	if _, src, err := Load("", project, store); err != nil || src.Path != "" {
 		t.Fatalf("after Forget: got %v, %v; want the built-in default", src, err)
+	}
+}
+
+func TestStrictPolicy(t *testing.T) {
+	p, err := Parse(StrictJSON())
+	if err != nil {
+		t.Fatalf("StrictJSON does not parse: %v", err)
+	}
+	px := p.Network.Proxy
+	if px == nil || px.Default != "ask" || !slices.Contains(px.Allow, "github.com") {
+		t.Errorf("strict proxy = %+v", px)
+	}
+	if len(p.Network.Connect) != 0 {
+		t.Errorf("strict policy opens direct TCP ports %v", p.Network.Connect)
+	}
+	if _, err := Strict().Resolve(Context{Project: "/work", Home: "/home/dev"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProxyValidation(t *testing.T) {
+	good := `{"version":1,"network":{"connect":[],"bind":[],"proxy":{"allow":["a.test"],"deny":["*.b.test"],"default":"deny","ask_timeout":"30s"}}}`
+	if _, err := Parse([]byte(good)); err != nil {
+		t.Fatalf("valid proxy policy rejected: %v", err)
+	}
+	for name, bad := range map[string]string{
+		"bad pattern":   `{"version":1,"network":{"connect":[],"bind":[],"proxy":{"allow":["not a host"]}}}`,
+		"bad default":   `{"version":1,"network":{"connect":[],"bind":[],"proxy":{"default":"sometimes"}}}`,
+		"timeout parse": `{"version":1,"network":{"connect":[],"bind":[],"proxy":{"ask_timeout":"soon"}}}`,
+		"timeout small": `{"version":1,"network":{"connect":[],"bind":[],"proxy":{"ask_timeout":"1s"}}}`,
+		"timeout large": `{"version":1,"network":{"connect":[],"bind":[],"proxy":{"ask_timeout":"3h"}}}`,
+		"unknown field": `{"version":1,"network":{"connect":[],"bind":[],"proxy":{"alow":["a.test"]}}}`,
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("%s: Parse succeeded, want error", name)
+		}
+	}
+}
+
+func TestAmendProxy(t *testing.T) {
+	dir := t.TempDir()
+	store := &TrustStore{Path: filepath.Join(dir, "state", "trusted.json")}
+	path := filepath.Join(dir, FileName)
+	original := StrictJSON()
+	if err := os.WriteFile(path, original, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	canon, _ := Canonical(path)
+	digest := Digest(original)
+
+	newDigest, err := store.AmendProxy(canon, digest, "example.org:443", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(canon)
+	p, err := Parse(data)
+	if err != nil || !slices.Contains(p.Network.Proxy.Allow, "example.org:443") || Digest(data) != newDigest {
+		t.Fatalf("amended policy = %s, %v", data, err)
+	}
+	if ok, _ := store.Trusted(canon, data); !ok {
+		t.Error("amended policy is not trusted")
+	}
+	if info, _ := os.Stat(canon); info.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %o, want 640", info.Mode().Perm())
+	}
+	// Amending the same pattern again changes nothing.
+	again, err := store.AmendProxy(canon, newDigest, "example.org:443", true)
+	if err != nil || again != newDigest {
+		t.Errorf("repeat amend: %v, digest changed = %v", err, again != newDigest)
+	}
+	// A deny pattern goes to the deny list.
+	if _, err := store.AmendProxy(canon, newDigest, "bad.test", false); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(canon)
+	if p, _ := Parse(data); !slices.Contains(p.Network.Proxy.Deny, "bad.test") {
+		t.Errorf("deny list = %v", p.Network.Proxy.Deny)
+	}
+}
+
+func TestAmendProxyRefusesChangedOrInvalid(t *testing.T) {
+	dir := t.TempDir()
+	store := &TrustStore{Path: filepath.Join(dir, "trusted.json")}
+	path := filepath.Join(dir, FileName)
+	original := StrictJSON()
+	os.WriteFile(path, original, 0o644)
+	digest := Digest(original)
+
+	// The sandboxed command edits the policy after the session started.
+	tampered := append([]byte(nil), original...)
+	tampered = append(tampered, ' ')
+	os.WriteFile(path, tampered, 0o644)
+	if _, err := store.AmendProxy(path, digest, "example.org:443", true); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Errorf("tampered policy: err = %v, want a refusal", err)
+	}
+	if ok, _ := store.Trusted(path, tampered); ok {
+		t.Error("tampered policy was trusted")
+	}
+
+	os.WriteFile(path, original, 0o644)
+	if _, err := store.AmendProxy(path, digest, "not a host", true); err == nil {
+		t.Error("invalid pattern: want error")
+	}
+	noProxy := []byte(`{"version":1}`)
+	os.WriteFile(path, noProxy, 0o644)
+	if _, err := store.AmendProxy(path, Digest(noProxy), "a.test", true); err == nil {
+		t.Error("policy without a proxy section: want error")
 	}
 }
 

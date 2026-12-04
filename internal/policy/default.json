@@ -5,6 +5,10 @@
       "/etc",
       "/proc",
       "/sys",
+      "/run/systemd/resolve",
+      "/run/resolvconf",
+      "/run/NetworkManager/resolv.conf",
+      "/run/NetworkManager/no-stub-resolv.conf",
       "~/.gitconfig",
       "~/.config/git",
       "~/.config/go"

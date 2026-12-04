@@ -14,6 +14,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/PARTHSHARMA4010/GlassJail/internal/hostrule"
 )
 
 // FileName is the policy file GlassJail looks for in a project directory.
@@ -39,9 +42,60 @@ type Filesystem struct {
 }
 
 // Network allow-lists TCP ports. Port 0 in Bind allows ephemeral ports.
+// With a Proxy section, web traffic goes through GlassJail's egress proxy,
+// which applies per-destination rules; the command can then reach only the
+// proxy's port, plus any ports listed in Connect.
 type Network struct {
 	Connect []uint16 `json:"connect"`
 	Bind    []uint16 `json:"bind"`
+	Proxy   *Proxy   `json:"proxy,omitempty"`
+}
+
+// Proxy configures the egress proxy's destination rules. Patterns are
+// documented in package hostrule.
+type Proxy struct {
+	Allow        []string `json:"allow,omitempty"`
+	Deny         []string `json:"deny,omitempty"`
+	Default      string   `json:"default,omitempty"`       // "ask" (the default), "allow", or "deny"
+	AskTimeout   string   `json:"ask_timeout,omitempty"`   // how long an approval prompt waits, e.g. "2m"
+	AllowPrivate bool     `json:"allow_private,omitempty"` // permit destinations on local or private networks
+}
+
+const (
+	defaultAskTimeout = 2 * time.Minute
+	minAskTimeout     = 5 * time.Second
+	maxAskTimeout     = time.Hour
+)
+
+// Rules compiles the destination patterns.
+func (p *Proxy) Rules() (*hostrule.Rules, error) {
+	return hostrule.NewRules(p.Allow, p.Deny, p.Default)
+}
+
+// Timeout is how long an approval prompt waits before the request is denied.
+func (p *Proxy) Timeout() (time.Duration, error) {
+	if p.AskTimeout == "" {
+		return defaultAskTimeout, nil
+	}
+	d, err := time.ParseDuration(p.AskTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("ask_timeout: %w", err)
+	}
+	if d < minAskTimeout || d > maxAskTimeout {
+		return 0, fmt.Errorf("ask_timeout must be between %s and %s", minAskTimeout, maxAskTimeout)
+	}
+	return d, nil
+}
+
+// clone returns a deep copy.
+func (n *Network) clone() *Network {
+	c := &Network{Connect: slices.Clone(n.Connect), Bind: slices.Clone(n.Bind)}
+	if n.Proxy != nil {
+		p := *n.Proxy
+		p.Allow, p.Deny = slices.Clone(n.Proxy.Allow), slices.Clone(n.Proxy.Deny)
+		c.Proxy = &p
+	}
+	return c
 }
 
 // Env selects the environment the sandboxed command receives.
@@ -63,6 +117,38 @@ func Default() *Policy {
 		panic("policy: built-in default is invalid: " + err.Error())
 	}
 	return p
+}
+
+// strictAllow lists destinations a typical development session needs:
+// source hosting and the main package registries.
+var strictAllow = []string{
+	"github.com", "*.github.com", "*.githubusercontent.com",
+	"proxy.golang.org", "sum.golang.org",
+	"registry.npmjs.org",
+	"pypi.org", "files.pythonhosted.org",
+	"crates.io", "index.crates.io", "static.crates.io",
+}
+
+// Strict returns the built-in policy with all network traffic routed
+// through the egress proxy: the registries above are allowed, anything else
+// asks for approval. No other TCP port is reachable.
+func Strict() *Policy {
+	p := Default()
+	p.Network = &Network{
+		Connect: []uint16{},
+		Bind:    []uint16{0},
+		Proxy:   &Proxy{Allow: slices.Clone(strictAllow), Default: "ask"},
+	}
+	return p
+}
+
+// StrictJSON returns Strict() formatted for a policy file.
+func StrictJSON() []byte {
+	b, err := json.MarshalIndent(Strict(), "", "  ")
+	if err != nil {
+		panic("policy: " + err.Error())
+	}
+	return append(b, '\n')
 }
 
 // Parse decodes and validates a policy. Unknown fields are errors, so a
@@ -100,6 +186,14 @@ func (p *Policy) validate() error {
 			if err := checkPath(path); err != nil {
 				return fmt.Errorf("%s: %q: %w", l.name, path, err)
 			}
+		}
+	}
+	if n := p.Network; n != nil && n.Proxy != nil {
+		if _, err := n.Proxy.Rules(); err != nil {
+			return fmt.Errorf("network.proxy: %w", err)
+		}
+		if _, err := n.Proxy.Timeout(); err != nil {
+			return fmt.Errorf("network.proxy: %w", err)
 		}
 	}
 	for _, pat := range p.Env.Pass {
@@ -166,7 +260,7 @@ func (p *Policy) Resolve(ctx Context) (*Resolved, error) {
 		EnvSet:  maps.Clone(p.Env.Set),
 	}
 	if p.Network != nil {
-		r.Network = &Network{Connect: slices.Clone(p.Network.Connect), Bind: slices.Clone(p.Network.Bind)}
+		r.Network = p.Network.clone()
 	}
 	return r, nil
 }

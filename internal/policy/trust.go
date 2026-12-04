@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // TrustStore records the policy files the user has reviewed, by content
@@ -104,6 +105,76 @@ func (s *TrustStore) save(f *trustFile) error {
 		return fmt.Errorf("policy: write trust store: %w", err)
 	}
 	return os.Rename(tmp.Name(), s.Path)
+}
+
+// AmendProxy adds pattern to the allow list (or, when allow is false, the
+// deny list) of the policy file at path, and trusts the result. It refuses
+// unless the file still has the content identified by wantDigest, so edits
+// a sandboxed command made to its own policy are never approved by accident.
+// It returns the digest of the new content.
+func (s *TrustStore) AmendProxy(path, wantDigest, pattern string, allow bool) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("policy: %w", err)
+	}
+	if Digest(data) != wantDigest {
+		return "", errors.New("the policy file changed since this session started; review it with 'glassjail policy show' and approve it with 'glassjail policy trust' first")
+	}
+	p, err := Parse(data)
+	if err != nil {
+		return "", err
+	}
+	if p.Network == nil || p.Network.Proxy == nil {
+		return "", errors.New("the policy has no network.proxy section")
+	}
+	list := &p.Network.Proxy.Deny
+	if allow {
+		list = &p.Network.Proxy.Allow
+	}
+	if !slices.Contains(*list, pattern) {
+		*list = append(*list, pattern)
+	}
+	if p.Network.Connect == nil {
+		p.Network.Connect = []uint16{}
+	}
+	if p.Network.Bind == nil {
+		p.Network.Bind = []uint16{}
+	}
+	out, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	out = append(out, '\n')
+	if _, err := Parse(out); err != nil {
+		return "", fmt.Errorf("pattern %q makes the policy invalid: %w", pattern, err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", fmt.Errorf("policy: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".glassjail-policy-*")
+	if err != nil {
+		return "", fmt.Errorf("policy: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(out); err != nil {
+		tmp.Close()
+		return "", fmt.Errorf("policy: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("policy: %w", err)
+	}
+	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
+		return "", fmt.Errorf("policy: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return "", fmt.Errorf("policy: %w", err)
+	}
+	if err := s.Trust(path, out); err != nil {
+		return "", err
+	}
+	return Digest(out), nil
 }
 
 // Has reports whether the store has an entry for path.
