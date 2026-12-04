@@ -3,6 +3,8 @@ package report
 import (
 	"fmt"
 	"io"
+	"net"
+	"strconv"
 	"time"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
@@ -10,9 +12,10 @@ import (
 
 // Limits on the default (non -all) text report.
 const (
-	defaultPrograms = 15
-	defaultTree     = 40
-	defaultTimeline = 20
+	defaultPrograms     = 15
+	defaultTree         = 40
+	defaultTimeline     = 20
+	defaultDestinations = 15
 )
 
 // WriteText renders s for a terminal. With all, nothing is truncated.
@@ -46,6 +49,8 @@ func WriteText(w io.Writer, s *Summary, all bool) {
 		fmt.Fprintf(w, "  %5d  %s\n", p.Runs, p.Path)
 	}
 
+	writeNetwork(w, s, all)
+
 	if len(s.Tree) > 0 {
 		fmt.Fprintln(w, "\nProcess tree")
 		budget := defaultTree
@@ -70,6 +75,55 @@ func WriteText(w io.Writer, s *Summary, all bool) {
 			}
 			fmt.Fprintf(w, "  %9s  %s\n", "+"+offset(e.Time.Sub(sess.Started)), e)
 		}
+	}
+}
+
+func writeNetwork(w io.Writer, s *Summary, all bool) {
+	if len(s.Destinations) == 0 {
+		return
+	}
+	blocked := 0
+	for _, d := range s.Destinations {
+		if d.Denied > 0 {
+			blocked++
+		}
+	}
+	fmt.Fprintf(w, "\nNetwork   %d destinations", len(s.Destinations))
+	if blocked > 0 {
+		fmt.Fprintf(w, ", %d with blocked connections", blocked)
+	}
+	fmt.Fprintln(w)
+	for i, d := range s.Destinations {
+		if !all && i == defaultDestinations {
+			fmt.Fprintf(w, "  … %d more (use -all)\n", len(s.Destinations)-i)
+			break
+		}
+		status := fmt.Sprintf("allowed %d", d.Allowed)
+		if d.Denied > 0 {
+			status = fmt.Sprintf("BLOCKED %d", d.Denied)
+			if d.Allowed > 0 {
+				status += fmt.Sprintf(", allowed %d", d.Allowed)
+			}
+		}
+		traffic := ""
+		if d.Sent+d.Received > 0 {
+			traffic = fmt.Sprintf("  ↑%s ↓%s", byteSize(d.Sent), byteSize(d.Received))
+		}
+		fmt.Fprintf(w, "  %-14s %s%s\n", status, net.JoinHostPort(d.Host, strconv.Itoa(d.Port)), traffic)
+		for _, reason := range d.Reasons {
+			fmt.Fprintf(w, "  %-14s %s\n", "", reason)
+		}
+	}
+}
+
+func byteSize(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f kB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
 	}
 }
 

@@ -43,6 +43,7 @@ type Session struct {
 	LandlockABI  int       `json:"landlock_abi,omitempty"`
 	ExitCode     *int      `json:"exit_code,omitempty"` // nil until the session finishes
 	Events       int       `json:"events"`
+	Network      bool      `json:"network_proxy,omitempty"` // traffic goes through the egress proxy; watchers can connect
 }
 
 // Finished reports whether GlassJail recorded the session's end. A session
@@ -75,6 +76,15 @@ func DefaultStore() (*Store, error) {
 	}
 	return &Store{Dir: filepath.Join(base, "glassjail", "sessions")}, nil
 }
+
+// SessionDir is the directory holding session id.
+func (s *Store) SessionDir(id string) string { return filepath.Join(s.Dir, id) }
+
+// ControlPath is where a running session listens for watchers.
+func (s *Store) ControlPath(id string) string { return filepath.Join(s.SessionDir(id), "control.sock") }
+
+// TokenPath is the file holding a running session's watcher secret.
+func (s *Store) TokenPath(id string) string { return filepath.Join(s.SessionDir(id), "control.token") }
 
 // NewID returns a session ID that sorts by start time.
 func NewID(t time.Time) string {

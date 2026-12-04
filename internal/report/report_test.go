@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PARTHSHARMA4010/GlassJail/internal/egress"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
 )
@@ -39,7 +40,7 @@ func sampleSession() record.Session {
 }
 
 func TestBuild(t *testing.T) {
-	s := Build(sampleSession(), sampleEvents())
+	s := Build(sampleSession(), sampleEvents(), nil)
 	if s.Runs != 4 || s.Lookups != 1 {
 		t.Errorf("runs = %d, lookups = %d; want 4, 1", s.Runs, s.Lookups)
 	}
@@ -62,15 +63,66 @@ func TestReexecShowsLatestProgram(t *testing.T) {
 	s := Build(sampleSession(), []sandbox.Event{
 		exec(0, 10, 1, "/bin/sh", "sh", "-c", "exec ls"),
 		exec(1, 10, 1, "/usr/bin/ls", "ls"),
-	})
+	}, nil)
 	if len(s.Tree) != 1 || s.Tree[0].Path != "/usr/bin/ls" {
 		t.Errorf("tree = %+v, want one process now running ls", s.Tree)
 	}
 }
 
+func netEvent(kind string, conn uint64, host string, port int, decision, reason string) egress.Event {
+	return egress.Event{Kind: kind, Conn: conn, Host: host, Port: port, Decision: decision, Reason: reason}
+}
+
+func TestNetworkSummary(t *testing.T) {
+	end := func(conn uint64, sent, recv int64) egress.Event {
+		return egress.Event{Kind: egress.KindNetEnd, Conn: conn, Sent: sent, Received: recv}
+	}
+	events := []egress.Event{
+		netEvent(egress.KindNet, 1, "github.com", 443, egress.DecisionAllow, "rule: github.com"),
+		end(1, 1000, 50000),
+		netEvent(egress.KindNet, 2, "github.com", 443, egress.DecisionAllow, "rule: github.com"),
+		end(2, 500, 2500),
+		netEvent(egress.KindNet, 3, "unknown.test", 443, egress.DecisionDeny, "denied once"),
+		netEvent(egress.KindNet, 4, "unknown.test", 443, egress.DecisionDeny, "no answer in time"),
+		netEvent(egress.KindNet, 5, "registry.test", 443, egress.DecisionAllow, "approved always"),
+		end(5, 10, 10),
+	}
+	events[0].Process = "git push"
+	s := Build(sampleSession(), nil, events)
+
+	if len(s.Destinations) != 3 {
+		t.Fatalf("destinations = %+v", s.Destinations)
+	}
+	blocked, github, registry := s.Destinations[0], s.Destinations[1], s.Destinations[2]
+	if blocked.Host != "unknown.test" || blocked.Denied != 2 || len(blocked.Reasons) != 2 {
+		t.Errorf("blocked destinations come first: %+v", blocked)
+	}
+	if github.Host != "github.com" || github.Allowed != 2 || github.Sent != 1500 || github.Received != 52500 ||
+		len(github.Programs) != 1 || github.Programs[0] != "git push" {
+		t.Errorf("github = %+v", github)
+	}
+	if registry.Host != "registry.test" || registry.Sent != 10 {
+		t.Errorf("registry = %+v", registry)
+	}
+
+	var b bytes.Buffer
+	WriteText(&b, s, false)
+	out := b.String()
+	for _, want := range []string{
+		"Network   3 destinations, 1 with blocked connections",
+		"BLOCKED 2      unknown.test:443",
+		"no answer in time",
+		"allowed 2      github.com:443  ↑1.5 kB ↓51.3 kB",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("report lacks %q\n---\n%s", want, out)
+		}
+	}
+}
+
 func TestWriteText(t *testing.T) {
 	var b bytes.Buffer
-	WriteText(&b, Build(sampleSession(), sampleEvents()), false)
+	WriteText(&b, Build(sampleSession(), sampleEvents(), nil), false)
 	out := b.String()
 	for _, want := range []string{
 		"Session   20261204-180000-aaaa",
@@ -99,7 +151,7 @@ func TestWriteTextIncompleteAndTruncated(t *testing.T) {
 		events = append(events, exec(i, 100+i, 1, "/usr/bin/true", "true"))
 	}
 	var b bytes.Buffer
-	WriteText(&b, Build(sess, events), false)
+	WriteText(&b, Build(sess, events, nil), false)
 	out := b.String()
 	for _, want := range []string{"incomplete", "… 40 more (use -all)", "… 20 more (use -all)"} {
 		if !strings.Contains(out, want) {
@@ -107,7 +159,7 @@ func TestWriteTextIncompleteAndTruncated(t *testing.T) {
 		}
 	}
 	b.Reset()
-	WriteText(&b, Build(sess, events), true)
+	WriteText(&b, Build(sess, events, nil), true)
 	if strings.Contains(b.String(), "more (use -all)") {
 		t.Error("-all output was truncated")
 	}
