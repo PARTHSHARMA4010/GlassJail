@@ -3,15 +3,15 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-04 · **Current milestone:** M1 (Visibility), in progress
+**Last updated:** 2026-12-04 · **Current milestone:** M2 (Walls), next up
 
 ## Status at a glance
 
 | Milestone | Status | Summary |
 |---|---|---|
 | M0 Foundation | ✅ Done (2026-12-04) | Dev VM, CI, `doctor`, proofs of Landlock + seccomp notify |
-| M1 Visibility | 🔄 In progress | `glassjail run` logs every program the command executes |
-| M2 Walls | ⏳ Planned | Policy file, Landlock confinement, env scrubbing |
+| M1 Visibility | ✅ Done (2026-12-04) | `glassjail run` logs every program the command executes |
+| M2 Walls | ⏭️ Next | Policy file, Landlock confinement, env scrubbing |
 | M3 Doorman + network | ⏳ Planned | Egress proxy, approvals, `glassjail watch` |
 | M4 Flight recorder | ⏳ Planned | SQLite event store, `sessions`, `report` |
 | M5 Control room | ⏳ Planned | Web dashboard, HTML report |
@@ -58,24 +58,29 @@ turns any skip into a failure).
 - [x] CI on amd64 + arm64
 - [x] Post-milestone review: memory-read order per seccomp_unotify(2); `Serve` stop; CI fails instead of skipping
 
-### M1 Visibility 🔄
+### M1 Visibility ✅
 
 Goal: `glassjail run [-o events.jsonl] [-q] -- <command>` runs a command
 under the doorman and logs every program it and its children execute.
 
-- [ ] Launcher (`internal/sandbox`): re-exec, fd protocol (fd 3 reports the listener, fd 4 releases the exec), exit codes per D9
-- [ ] Supervisor: start child, obtain listener, serve, stop when the main process exits, propagate exit status
-- [ ] Parent-death signal held on a locked thread (Go ties it to the starting thread)
-- [ ] Signals: forward SIGTERM/SIGHUP; SIGINT/SIGQUIT reach the child from the terminal
-- [ ] Exec events: path (`execve`/`execveat`), argv, cwd, parent PID, resolved path, missing-file attempts flagged
-- [ ] Output: readable lines on stderr; JSON Lines with `-o`; `-q` silences stderr
-- [ ] CLI `run`
-- [ ] Unit tests: formatting/quoting, `/proc/<pid>/stat` parsing
-- [ ] Integration tests: events from a shell pipeline, exit-code and signal propagation, command not found
-- [ ] Docs: README usage; this file updated
+- [x] Launcher (`internal/sandbox`): re-exec, fd protocol (fd 3 reports the listener, fd 4 releases the exec), exit codes per D9
+- [x] Supervisor: start child, obtain listener, serve, stop when the main process exits, propagate exit status
+- [x] Parent-death signal held on a locked thread (Go ties it to the starting thread)
+- [x] Signals: forward SIGTERM/SIGHUP; SIGINT/SIGQUIT reach the child from the terminal
+- [x] Exec events: path (`execve`/`execveat`), argv, cwd, parent PID, resolved path, missing-file attempts flagged
+- [x] Output: readable lines on stderr (terminal-safe quoting); JSON Lines with `-o` (file mode 0600); `-q` silences stderr
+- [x] CLI `run`
+- [x] Unit tests: formatting/quoting, `/proc/<pid>/stat` parsing
+- [x] Integration tests: events from a shell pipeline, relative-path resolution, exit-code and signal propagation, not found / not executable
+- [x] Docs: README usage; this file updated
 
-Acceptance: `glassjail run -- sh -c 'echo hi | wc -c; git --version'` shows
-the programs executed, with the real exit status; CI green on both architectures.
+Acceptance (verified in the dev VM): the README example shows `sh`, `wc`, `git`
+with the real exit status; SIGTERM to `glassjail` ends the command (exit 143,
+no leftovers); `go build -a` of this repo records 137 executions (go, compile,
+asm, link, git); CI green on both architectures.
+
+Follow-ups: `execveat` is handled but has no dedicated test yet (it's rare in
+practice; to be added with M2's launcher tests).
 
 ### M2 Walls
 
@@ -143,4 +148,5 @@ the programs executed, with the real exit status; CI green on both architectures
 - **2026-12-04:** Design doc and repository. M0 completed: dev VM, CI on
   both architectures, `doctor`, seccomp and Landlock proofs. Post-M0 review
   fixes (memory-read order, Serve stop, CI must not skip). Runbook created.
-  M1 started.
+  M1 completed: `glassjail run` with exec events, JSON Lines output, exit
+  status and signal propagation.
