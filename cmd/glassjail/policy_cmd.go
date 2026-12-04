@@ -15,9 +15,13 @@ import (
 )
 
 const policyUsage = `Usage:
-  glassjail policy init  [-strict] [-project dir]
+  glassjail policy init  [-strict] [-profile names] [-project dir]
                                            write a policy to <dir>/` + policy.FileName + ` and trust it. -strict sends all
-                                           network traffic through the egress proxy and asks about unknown destinations
+                                           network traffic through the egress proxy and asks about unknown destinations;
+                                           -profile adds what a known tool needs (see 'policy profiles')
+  glassjail policy profiles                list the known tool profiles
+  glassjail policy suggest [-apply] [session]
+                                           list the destinations a session was refused, as rules you could add
   glassjail policy trust [file]            approve a policy file's current content (default: ./` + policy.FileName + `)
   glassjail policy forget [file]           withdraw approval, e.g. after deleting a policy on purpose
   glassjail policy show  [-policy file] [-project dir]
@@ -36,6 +40,10 @@ func policyCmd(args []string) int {
 		return policyTrust(args[1:])
 	case "forget":
 		return policyForget(args[1:])
+	case "profiles":
+		return policyProfiles(os.Stdout)
+	case "suggest":
+		return policySuggest(os.Stdout, args[1:])
 	case "show":
 		return policyShow(os.Stdout, args[1:])
 	case "-h", "--help", "help":
@@ -51,18 +59,33 @@ func policyInit(args []string) int {
 	fs := flag.NewFlagSet("policy init", flag.ContinueOnError)
 	project := fs.String("project", ".", "project `directory`")
 	strict := fs.Bool("strict", false, "route all network traffic through the egress proxy; ask about unknown destinations")
+	profileList := fs.String("profile", "", "comma-separated tool `names` to allow for (implies -strict); see 'policy profiles'")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+
+	content := policy.DefaultJSON()
+	switch {
+	case *profileList != "":
+		names := strings.Split(*profileList, ",")
+		for i := range names {
+			names[i] = strings.TrimSpace(names[i])
+		}
+		p, err := policy.WithProfiles(names...)
+		if err != nil {
+			errorf("%v", err)
+			return 1
+		}
+		content = policy.JSON(p)
+	case *strict:
+		content = policy.StrictJSON()
+	}
+
 	path := filepath.Join(*project, policy.FileName)
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		errorf("%v", err)
 		return 1
-	}
-	content := policy.DefaultJSON()
-	if *strict {
-		content = policy.StrictJSON()
 	}
 	_, err = f.Write(content)
 	if cerr := f.Close(); err == nil {
@@ -90,6 +113,26 @@ func policyTrust(args []string) int {
 		return 2
 	}
 	return trustFile(path)
+}
+
+// policyProfiles lists the known tool profiles and how each was checked.
+func policyProfiles(w io.Writer) int {
+	fmt.Fprintln(w, "Known profiles, for 'glassjail policy init -profile <names>':")
+	for _, p := range policy.Profiles() {
+		fmt.Fprintf(w, "\n  %-8s %s\n", p.Name, p.About)
+		if len(p.Allow) > 0 {
+			fmt.Fprintf(w, "           destinations: %s\n", strings.Join(p.Allow, ", "))
+		}
+		for label, paths := range map[string][]string{"read": p.Read, "write": p.Write, "execute": p.Execute} {
+			if len(paths) > 0 {
+				fmt.Fprintf(w, "           %-8s %s\n", label+":", strings.Join(paths, ", "))
+			}
+		}
+		fmt.Fprintf(w, "           checked by: %s\n", p.Verified)
+	}
+	fmt.Fprintln(w, "\nFor anything not listed, run it once under a policy that allows nothing and")
+	fmt.Fprintln(w, "then use 'glassjail policy suggest' to see what it asked for.")
+	return 0
 }
 
 func policyForget(args []string) int {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,6 +124,19 @@ func runCmd(args []string) int {
 		}
 	}
 
+	// sayOnce reports whether a line has not been shown before.
+	var saidMu sync.Mutex
+	said := map[string]bool{}
+	sayOnce := func(key string) bool {
+		saidMu.Lock()
+		defer saidMu.Unlock()
+		if said[key] {
+			return false
+		}
+		said[key] = true
+		return true
+	}
+
 	var ns *netSession
 	var emitMu sync.Mutex // serializes the -o file and terminal output
 	emit := func(ev any) {
@@ -148,6 +162,15 @@ func runCmd(args []string) int {
 			// Blocked connections are always worth showing; the rest on request.
 			if *verbose || (e.Kind == egress.KindNet && e.Decision == egress.DecisionDeny) {
 				say("%s", e)
+			}
+		case sandbox.ConnectEvent:
+			// A single request can try every address a name resolves to, so
+			// show each destination and decision once. All of them are
+			// recorded, and the report groups them with counts.
+			if *verbose || e.Decision == sandbox.DecisionDeny {
+				if sayOnce(e.Decision + "\x00" + e.Target() + "\x00" + e.Reason) {
+					say("%s", e)
+				}
 			}
 		}
 	}
@@ -196,6 +219,25 @@ func runCmd(args []string) int {
 	}
 	if ns != nil && ns.approver {
 		say("unknown destinations wait for your approval: run 'glassjail watch' in another terminal")
+	}
+
+	// Watch the connections processes open themselves, so one the kernel
+	// refuses is recorded instead of just failing inside the command.
+	if setup != nil {
+		watcher := &connectWatcher{emit: emit}
+		if n := setup.resolved.Network; n != nil {
+			watcher.network = n
+			if n.Proxy != nil {
+				if watcher.rules, err = n.Proxy.Rules(); err != nil {
+					errorf("%v", err)
+					return finish(sandbox.ExitInternal)
+				}
+			}
+		}
+		if ns != nil {
+			watcher.proxy = netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), uint16(ns.port))
+		}
+		opts.OnConnect = watcher.decide
 	}
 
 	opts.OnEvent = func(e sandbox.Event) { emit(e) }

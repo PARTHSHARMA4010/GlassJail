@@ -67,10 +67,6 @@ func startNet(p netParams) (*netSession, error) {
 	}
 
 	broker := approve.NewBroker(timeout)
-	proxyToken, err := randomToken()
-	if err != nil {
-		return nil, err
-	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0") // loopback only
 	if err != nil {
 		return nil, fmt.Errorf("start egress proxy: %w", err)
@@ -78,13 +74,18 @@ func startNet(p netParams) (*netSession, error) {
 	addr := netip.MustParseAddrPort(ln.Addr().String())
 
 	n := &netSession{proxyLn: ln, port: int(addr.Port()), approver: asks}
+	supervisor := os.Getpid()
 	n.proxy = egress.New(egress.Config{
 		Rules:        rules,
 		Broker:       broker,
-		Token:        proxyToken,
 		AllowPrivate: p.proxy.AllowPrivate,
 		OnEvent:      func(e egress.Event) { p.emit(e) },
-		Attribute:    func(client netip.AddrPort) *approve.Process { return egress.ProcessFor(client, addr) },
+		// The proxy serves only the command being sandboxed. It needs no
+		// password for that, which matters because tools such as npm do
+		// not send proxy credentials.
+		Identify: func(client netip.AddrPort) egress.Caller {
+			return egress.IdentifyCaller(client, addr, supervisor)
+		},
 	})
 
 	if p.store != nil {
@@ -94,7 +95,7 @@ func startNet(p netParams) (*netSession, error) {
 		}
 	}
 
-	url := fmt.Sprintf("http://glassjail:%s@127.0.0.1:%d", proxyToken, n.port)
+	url := fmt.Sprintf("http://127.0.0.1:%d", n.port)
 	const noProxy = "localhost,127.0.0.1,::1"
 	n.env = []string{
 		"HTTP_PROXY=" + url, "HTTPS_PROXY=" + url, "http_proxy=" + url, "https_proxy=" + url,

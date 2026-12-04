@@ -4,7 +4,6 @@ package main
 
 import (
 	"bufio"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,19 +52,15 @@ func e2eHelper() int {
 		note("proxy_env", "missing")
 		return 1
 	}
-	password, _ := proxy.User.Password()
-
-	// connect asks the proxy for a tunnel and returns the status code.
-	connect := func(dest string, authenticate bool) (int, net.Conn, *bufio.Reader) {
+	// connect asks the proxy for a tunnel and returns the status code. The
+	// proxy needs no credential: it serves the sandboxed command by
+	// identifying it.
+	connect := func(dest string) (int, net.Conn, *bufio.Reader) {
 		c, err := net.Dial("tcp", proxy.Host)
 		if err != nil {
 			return 0, nil, nil
 		}
-		auth := ""
-		if authenticate {
-			auth = "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("glassjail:"+password)) + "\r\n"
-		}
-		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n", dest, dest, auth)
+		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", dest, dest)
 		br := bufio.NewReader(c)
 		resp, err := http.ReadResponse(br, nil)
 		if err != nil {
@@ -76,7 +71,7 @@ func e2eHelper() int {
 	}
 
 	target := os.Getenv("GJ_TARGET")
-	status, c, br := connect(target, true)
+	status, c, br := connect(target)
 	note("allowed_status", fmt.Sprint(status))
 	if c != nil && status == 200 {
 		fmt.Fprint(c, "ping\n")
@@ -87,18 +82,12 @@ func e2eHelper() int {
 		c.Close()
 	}
 	for key, dest := range map[string]string{"denied_status": "blocked.test:443", "unlisted_status": "other.test:443"} {
-		status, c, _ := connect(dest, true)
+		status, c, _ := connect(dest)
 		note(key, fmt.Sprint(status))
 		if c != nil {
 			c.Close()
 		}
 	}
-	status, c, _ = connect(target, false)
-	note("noauth_status", fmt.Sprint(status))
-	if c != nil {
-		c.Close()
-	}
-
 	// Going around the proxy must fail in the kernel.
 	switch d, err := net.DialTimeout("tcp", target, 3*time.Second); {
 	case err == nil:
@@ -201,8 +190,7 @@ func TestEndToEndNetworkThroughProxy(t *testing.T) {
 		"echo":            "ping",   // and bytes really flow
 		"denied_status":   "403",    // a deny rule
 		"unlisted_status": "403",    // the default action
-		"noauth_status":   "407",    // the proxy needs its credential
-		"direct":          "denied", // bypassing the proxy fails in the kernel
+		"direct":          "denied", // going around the proxy is refused
 		"secret":          "",       // environment scrubbed
 	}
 	for k, v := range want {
@@ -232,7 +220,11 @@ func TestEndToEndNetworkThroughProxy(t *testing.T) {
 	}
 	dest := map[string]report.Destination{}
 	for _, d := range summary.Destinations {
-		dest[net.JoinHostPort(d.Host, fmt.Sprint(d.Port))] = d
+		name := net.JoinHostPort(d.Host, fmt.Sprint(d.Port))
+		if d.Direct {
+			name += " direct"
+		}
+		dest[name] = d
 	}
 	if d := dest[target]; d.Allowed < 1 || d.Sent < 5 || d.Received < 5 {
 		t.Errorf("allowed destination %s = %+v, want a connection with traffic", target, d)
@@ -241,5 +233,10 @@ func TestEndToEndNetworkThroughProxy(t *testing.T) {
 		if d := dest[blocked]; d.Denied != 1 || d.Allowed != 0 {
 			t.Errorf("%s = %+v, want exactly one denial", blocked, d)
 		}
+	}
+	// The connection that went around the proxy is in the report, so a
+	// refusal is explained rather than just failing inside the command.
+	if d := dest[target+" direct"]; d.Denied == 0 {
+		t.Errorf("the direct connection to %s is not recorded as refused: %+v", target, d)
 	}
 }
