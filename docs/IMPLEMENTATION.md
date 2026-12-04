@@ -443,6 +443,27 @@ anywhere.
   the kernel has them (D64).
 
 
+### Portability ✅
+
+Checked by doing it, not by reading: a clone of the public repository at a
+different path, a VM created from `dev/lima.yaml` alone, and then the whole
+suite, every script in `dev/checks`, and the browser tests. Two things were
+only true of the machine this was built on, and both are fixed:
+
+- `dev/lima.yaml` installed Go, git, curl and strace, but the project's own
+  commands also need node, npm, python3 and `bc`. They were on the
+  development VM because they had been installed by hand months of work
+  ago; a fresh one would have failed the browser tests and produced
+  nonsense from the benchmark.
+- The Makefile passed the directory as typed to `limactl shell --workdir`,
+  while Lima mounts it with symbolic links resolved. A checkout under
+  `/tmp` on macOS (which is `/private/tmp`) was therefore mounted somewhere
+  `make test-vm` could not find. It now uses the physical path.
+
+[DEVELOPMENT.md](DEVELOPMENT.md) has the from-nothing sequence, including
+the two commands that are only needed to work on the dashboard and the
+three that restore the repository's own GitHub login.
+
 ## Open issues
 
 | # | Issue | Impact | Plan |

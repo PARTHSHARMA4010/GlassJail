@@ -1,5 +1,9 @@
 VM      ?= glassjail
-REPO    := $(CURDIR)
+# The physical path, not the one that was typed: the VM mounts the directory
+# with symbolic links resolved, so a checkout reached through one (/tmp on
+# macOS is /private/tmp) would be mounted somewhere the shell commands below
+# could not find.
+REPO    := $(shell cd '$(CURDIR)' && pwd -P)
 LIMA    := limactl
 IN_VM   := $(LIMA) shell --workdir $(REPO) $(VM)
 
@@ -37,7 +41,7 @@ test-vm:
 # the single file `glassjail report -html` writes. Needs Linux, so it runs
 # in the VM, where `npx playwright install chromium` has been run once.
 test-browser:
-	cd web && $(LIMA) shell --workdir $(CURDIR)/web $(VM) npm run test:browser
+	cd web && $(LIMA) shell --workdir $(REPO)/web $(VM) npm run test:browser
 
 vm:
 	@if $(LIMA) list -q 2>/dev/null | grep -qx '$(VM)'; then \

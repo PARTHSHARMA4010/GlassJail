@@ -17,6 +17,51 @@ Kernel-dependent tests skip on machines without these features, unless
 `GLASSJAIL_REQUIRE_KERNEL=1` is set (CI and `make test-vm` set it), in which
 case they fail.
 
+## Starting from nothing
+
+On a machine that has never seen this project, in order:
+
+```bash
+brew install go lima                 # on macOS; on Linux, just Go
+git clone https://github.com/PARTHSHARMA4010/GlassJail.git
+cd GlassJail
+make test                            # the tests that need no kernel features
+```
+
+On Linux that is already everything: `make build && ./bin/glassjail doctor`.
+
+On macOS the sandbox itself needs a Linux kernel, so:
+
+```bash
+make vm                              # creates the VM and mounts this checkout
+make test-vm                         # the whole suite, kernel tests included
+make vm-shell                        # a shell in the VM, same path as here
+```
+
+`make vm` installs everything the project's own commands need — Go, Node,
+python3, `bc`, git, curl — from `dev/lima.yaml`, so nothing else is
+required by hand. The checkout can live anywhere: the VM mounts whatever
+directory `make vm` was run from.
+
+Two things are installed only when you want them:
+
+```bash
+cd web && npm ci                                      # to change the dashboard
+make vm-shell                                         # then, inside the VM:
+cd web && npx playwright install --with-deps chromium # for make test-browser
+```
+
+To push, the repository expects its own GitHub login rather than whatever
+the machine's is, which is one command and one setting:
+
+```bash
+GH_CONFIG_DIR="$HOME/.config/gh-parthsharma4010" gh auth login
+git config --local credential.helper \
+  '!GH_CONFIG_DIR="$HOME/.config/gh-parthsharma4010" gh auth git-credential'
+git config --local user.name  "Parth Sharma"
+git config --local user.email "146720781+PARTHSHARMA4010@users.noreply.github.com"
+```
+
 ## Common tasks
 
 | Task | Command |

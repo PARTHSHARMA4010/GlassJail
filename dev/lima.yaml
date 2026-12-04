@@ -17,4 +17,14 @@ provision:
     set -eux -o pipefail
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends build-essential ca-certificates curl git golang-go strace
+    # Everything the project's own commands need, so that a machine with
+    # nothing but Lima can run the tests and every script in dev/checks:
+    #   golang-go           builds and tests (Ubuntu 26.04 carries Go 1.26)
+    #   nodejs npm          the dashboard, and its browser tests
+    #   python3 bc          the check scripts and the benchmark
+    #   git curl strace     the tools those checks drive and debug with
+    apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git golang-go strace \
+        python3 bc nodejs npm
+    go version
+    node --version
