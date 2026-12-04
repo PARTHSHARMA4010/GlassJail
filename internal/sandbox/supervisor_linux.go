@@ -1,0 +1,248 @@
+//go:build linux
+
+package sandbox
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/PARTHSHARMA4010/GlassJail/internal/seccomp"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/sys"
+)
+
+// Limits on what is copied out of a paused process per exec.
+const (
+	maxPathLen = 4096
+	maxArgs    = 256
+	maxArgLen  = 4096
+)
+
+const atFDCWD = -100 // AT_FDCWD
+
+// Run executes opts.Argv under the supervisor and returns its exit status:
+// the command's own, 128+N if it was killed by signal N, or one of the
+// Exit* codes. Every program executed by the command or its descendants is
+// reported to OnEvent. Run returns once the command's main process exits;
+// descendants still running then can no longer execute programs.
+func Run(opts Options) (int, error) {
+	if len(opts.Argv) == 0 {
+		return ExitInternal, errors.New("sandbox: no command")
+	}
+	onEvent := opts.OnEvent
+	if onEvent == nil {
+		onEvent = func(Event) {}
+	}
+
+	reportR, reportW, err := os.Pipe()
+	if err != nil {
+		return ExitInternal, fmt.Errorf("sandbox: %w", err)
+	}
+	defer reportR.Close()
+	startR, startW, err := os.Pipe()
+	if err != nil {
+		reportW.Close()
+		return ExitInternal, fmt.Errorf("sandbox: %w", err)
+	}
+	defer startW.Close()
+
+	cmd := exec.Command("/proc/self/exe")
+	cmd.Args = append([]string{"glassjail", launcherArg}, opts.Argv...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if opts.Stdin != nil {
+		cmd.Stdin = opts.Stdin
+	}
+	if opts.Stdout != nil {
+		cmd.Stdout = opts.Stdout
+	}
+	if opts.Stderr != nil {
+		cmd.Stderr = opts.Stderr
+	}
+	cmd.ExtraFiles = []*os.File{reportW, startR}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+
+	started, exited := make(chan error, 1), make(chan error, 1)
+	go func() {
+		// The parent-death signal fires when the thread that started the
+		// child exits, so this goroutine keeps its thread until the child is gone.
+		runtime.LockOSThread()
+		if err := cmd.Start(); err != nil {
+			started <- err
+			return
+		}
+		started <- nil
+		exited <- cmd.Wait()
+	}()
+	err = <-started
+	reportW.Close()
+	startR.Close()
+	if err != nil {
+		return ExitInternal, fmt.Errorf("sandbox: start launcher: %w", err)
+	}
+	defer forwardSignals(cmd.Process)()
+
+	abort := func(err error) (int, error) {
+		cmd.Process.Kill()
+		<-exited
+		return ExitInternal, fmt.Errorf("sandbox: %w", err)
+	}
+
+	line, err := bufio.NewReader(reportR).ReadString('\n')
+	if err != nil {
+		// The launcher exited before installing the filter and said why.
+		return exitStatus(<-exited)
+	}
+	childFD, err := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil {
+		return abort(fmt.Errorf("bad launcher report %q", line))
+	}
+	fd, err := sys.GetFD(cmd.Process.Pid, childFD)
+	if err != nil {
+		return abort(err)
+	}
+	l, err := seccomp.NewListener(fd)
+	if err != nil {
+		syscall.Close(fd)
+		return abort(err)
+	}
+	defer l.Close()
+
+	served := make(chan error, 1)
+	go func() {
+		served <- l.Serve(func(n *seccomp.Notification) seccomp.Verdict {
+			onEvent(execEvent(l, n))
+			return seccomp.Verdict{Allow: true}
+		})
+	}()
+
+	if _, err := startW.Write([]byte{1}); err != nil {
+		l.Stop()
+		<-served
+		return abort(fmt.Errorf("release launcher: %w", err))
+	}
+	startW.Close()
+
+	waitErr := <-exited
+	l.Stop()
+	if err := <-served; err != nil {
+		code, _ := exitStatus(waitErr)
+		return code, fmt.Errorf("sandbox: %w", err)
+	}
+	return exitStatus(waitErr)
+}
+
+// exitStatus converts a Wait error into a shell-style exit status.
+func exitStatus(err error) (int, error) {
+	if err == nil {
+		return 0, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal()), nil
+		}
+		return ee.ExitCode(), nil
+	}
+	return ExitInternal, fmt.Errorf("sandbox: wait: %w", err)
+}
+
+// forwardSignals relays SIGTERM and SIGHUP to p and returns a function that
+// stops relaying. SIGINT and SIGQUIT are caught but not relayed: the terminal
+// already delivers them to the whole foreground process group.
+func forwardSignals(p *os.Process) (stop func()) {
+	ch := make(chan os.Signal, 4)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case s := <-ch:
+				if s == syscall.SIGTERM || s == syscall.SIGHUP {
+					p.Signal(s)
+				}
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(done)
+	}
+}
+
+// execEvent describes the paused execve/execveat call in n.
+func execEvent(l *seccomp.Listener, n *seccomp.Notification) Event {
+	ev := Event{Time: time.Now().UTC(), Kind: KindExec, Pid: int(n.Pid)}
+	dirfd := atFDCWD
+	pathArg, argvArg := n.Data.Args[0], n.Data.Args[1]
+	if n.Data.Nr == sys.SysExecveat {
+		dirfd = int(int32(n.Data.Args[0]))
+		pathArg, argvArg = n.Data.Args[1], n.Data.Args[2]
+	}
+
+	mem, err := l.OpenMemory(n)
+	if err != nil {
+		ev.Err = err.Error()
+		return ev
+	}
+	defer mem.Close()
+	if ev.Path, err = mem.ReadString(pathArg, maxPathLen); err != nil {
+		ev.Err = err.Error()
+		return ev
+	}
+	if ev.Argv, ev.ArgvTruncated, err = mem.ReadStrings(argvArg, maxArgs, maxArgLen); err != nil {
+		ev.Err = err.Error()
+	}
+
+	proc := fmt.Sprintf("/proc/%d", n.Pid)
+	ev.Cwd, _ = os.Readlink(proc + "/cwd")
+	if b, err := os.ReadFile(proc + "/stat"); err == nil {
+		ev.PPid, _ = parsePPid(string(b))
+	}
+	ev.Resolved = resolvePath(proc, dirfd, ev.Path, ev.Cwd)
+	if !l.Valid(n) {
+		// The /proc details may belong to a different process by now.
+		ev.Cwd, ev.PPid, ev.Resolved = "", 0, ""
+		ev.Err = seccomp.ErrGone.Error()
+		return ev
+	}
+	if ev.Resolved != "" {
+		if _, err := os.Stat(ev.Resolved); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			ev.Missing = true
+		}
+	}
+	return ev
+}
+
+// resolvePath makes path absolute, interpreting a relative path against the
+// target's working directory or, for execveat, its directory descriptor.
+func resolvePath(proc string, dirfd int, path, cwd string) string {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	base := cwd
+	if dirfd != atFDCWD {
+		var err error
+		if base, err = os.Readlink(fmt.Sprintf("%s/fd/%d", proc, dirfd)); err != nil {
+			return ""
+		}
+	}
+	if base == "" {
+		return ""
+	}
+	if path == "" {
+		return base // AT_EMPTY_PATH: the descriptor itself is executed
+	}
+	return filepath.Join(base, path)
+}
