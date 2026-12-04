@@ -58,9 +58,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cat > dist/notes.md <<'NOTES'
+          Static Linux binaries for amd64 and arm64. Verify with `sha256sum -c SHA256SUMS`.
+
+          Requires Linux with Landlock and seccomp user-notification; run
+          `glassjail doctor` to see what your kernel enforces. The README says
+          what it does, and docs/CLI.md lists every command.
+          NOTES
           gh release create "${GITHUB_REF_NAME}" \
             --title "${GITHUB_REF_NAME}" \
-            --notes "Static Linux binaries. Verify with \`sha256sum -c SHA256SUMS\`.
-
-Requires Linux with Landlock and seccomp user-notify; run \`glassjail doctor\` to check. See the README for what it does." \
+            --notes-file dist/notes.md \
             dist/*.tar.gz dist/SHA256SUMS
