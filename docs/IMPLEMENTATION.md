@@ -298,7 +298,9 @@ Review findings fixed before commit:
 - [x] Release workflow: tagging `v*` builds static amd64 and arm64 binaries with checksums, after re-running the tests and checking the committed dashboard is current
 - [x] [WALKTHROUGH.md](WALKTHROUGH.md), generated from real runs rather than written by hand
 - [x] README: install instructions, how it is built, and a plain "what it does not do" section
-- [ ] Tag v0.1.0 and confirm the release workflow produces working binaries
+- [x] [CLI.md](CLI.md): every command, flag and environment variable, including the dozen that existed only in the binary's help
+- [x] Release build verified by running the workflow's own build steps and the packaged binary (`glassjail version`, `doctor`, a confined run) before any tag exists
+- [ ] Tag v0.1.0, which publishes the release
 
 #### What the audit found
 
