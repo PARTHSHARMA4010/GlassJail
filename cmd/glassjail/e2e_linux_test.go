@@ -35,6 +35,12 @@ func TestMain(m *testing.M) {
 	if os.Getenv(e2eHelperEnv) != "" {
 		os.Exit(e2eHelper())
 	}
+	// A test may use this binary as the glassjail command, the way a
+	// scripted agent announces its tool calls. Without this the test suite
+	// would run again inside the sandbox instead.
+	if len(os.Args) > 1 && os.Args[1] == "tool-call" {
+		os.Exit(toolCallCmd(os.Stdout, os.Args[2:]))
+	}
 	os.Exit(m.Run())
 }
 

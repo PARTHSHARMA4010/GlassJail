@@ -27,6 +27,7 @@ const maxRecordedWrites = 20000
 type fileWatcher struct {
 	protect  []string // paths that may not change
 	writable []string // paths the walls allow writing, including the standard devices
+	devices  []string // the standard devices, whose use says nothing worth recording
 	emit     func(any)
 
 	recorded atomic.Int64
@@ -34,11 +35,16 @@ type fileWatcher struct {
 }
 
 func newFileWatcher(r *policy.Resolved, emit func(any)) *fileWatcher {
-	writable := append([]string(nil), r.Write...)
+	var devices []string
 	for _, d := range sandbox.StandardDevices() {
-		writable = append(writable, d.Path)
+		devices = append(devices, d.Path)
 	}
-	return &fileWatcher{protect: r.Protect, writable: writable, emit: emit}
+	return &fileWatcher{
+		protect:  r.Protect,
+		writable: append(append([]string(nil), r.Write...), devices...),
+		devices:  devices,
+		emit:     emit,
+	}
 }
 
 // watching reports whether there is anything to watch for.
@@ -46,10 +52,26 @@ func (w *fileWatcher) watching() bool { return len(w.protect) > 0 }
 
 func (w *fileWatcher) decide(op sandbox.FileOp) sandbox.FileVerdict {
 	v := w.verdict(op)
+	// Writing to /dev/null or a terminal is not a change worth recording;
+	// a shell redirect would otherwise show up as a file the agent edited.
+	if v.Allow && w.onlyDevices(op) {
+		return v
+	}
 	if w.shouldRecord(v) {
 		w.emit(op.Event(v))
 	}
 	return v
+}
+
+// onlyDevices reports whether every path the operation touches is one of
+// the standard devices.
+func (w *fileWatcher) onlyDevices(op sandbox.FileOp) bool {
+	for _, target := range op.Targets() {
+		if _, ok := covers(w.devices, target); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // shouldRecord keeps every refusal, and allowed changes up to a limit.

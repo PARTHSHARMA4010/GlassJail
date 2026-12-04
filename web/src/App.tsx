@@ -4,6 +4,7 @@ import type { ApprovalRequest, Page, Scope, Session, Update } from "./types";
 import { Approvals } from "./panels/Approvals";
 import { FilesPanel } from "./panels/FilesPanel";
 import { Header } from "./panels/Header";
+import { Intent } from "./panels/Intent";
 import { Network } from "./panels/Network";
 import { Processes } from "./panels/Processes";
 import { Timeline } from "./panels/Timeline";
@@ -169,6 +170,8 @@ export function App() {
       ))}
 
       {visiblePending.length > 0 && <Approvals requests={visiblePending} onAnswer={answer} />}
+
+      {summary.intent?.announced && <Intent intent={summary.intent} />}
 
       <div className="panels">
         <Network

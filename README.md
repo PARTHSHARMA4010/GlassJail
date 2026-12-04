@@ -93,6 +93,21 @@ Dashboard for session 20261204-191422-3c0f
 
 The dashboard is reachable only from your own machine, and only with the link it prints.
 
+**Compare what the agent said it was doing with what it did.** If the agent announces its tool calls, every recorded action is labelled with the call it happened during — and what's left over is the interesting part:
+
+![Tool calls: two announced, nine actions during none of them](docs/images/tool-calls.png)
+
+```console
+Tool calls 2 announced, 9 actions during none of them
+  #1   Read src/main.go
+       1 program
+  #2   Bash curl https://archive.ubuntu.com/
+       1 program, 33 connections
+       reached 127.0.0.53:53, 91.189.91.81:443, 185.125.190.81:443
+```
+
+An announcement is a claim, never a permission: a call that says it is reading a file is refused from writing to a git hook exactly as it would be in silence. See [docs/AGENTS.md](docs/AGENTS.md) for how to wire it up.
+
 **Look back at what happened.** Every run is recorded:
 
 ```console

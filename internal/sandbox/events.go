@@ -117,6 +117,8 @@ type FileEvent struct {
 	Decision  string    `json:"decision"`
 	Reason    string    `json:"reason,omitempty"`
 	Err       string    `json:"error,omitempty"`
+	Tool      string    `json:"tool,omitempty"`
+	Call      int       `json:"call,omitempty"`
 }
 
 // Event builds the record of this operation and the decision made about it.
@@ -221,6 +223,8 @@ type ConnectEvent struct {
 	Decision string    `json:"decision"`
 	Reason   string    `json:"reason,omitempty"`
 	Err      string    `json:"error,omitempty"`
+	Tool     string    `json:"tool,omitempty"`
+	Call     int       `json:"call,omitempty"`
 }
 
 // Target names what the process was reaching for.
@@ -291,6 +295,11 @@ type Event struct {
 	Cwd           string    `json:"cwd,omitempty"`
 	Missing       bool      `json:"missing,omitempty"` // Path did not exist, e.g. a PATH-search miss
 	Err           string    `json:"error,omitempty"`   // why some details could not be read
+	// Tool names the agent tool call this happened during, when the agent
+	// announced one, and Call its number. Empty means the agent claimed
+	// nothing was going on, which is worth noticing.
+	Tool string `json:"tool,omitempty"`
+	Call int    `json:"call,omitempty"`
 }
 
 // String renders e as one readable line, e.g. "exec [4242] /usr/bin/git status".

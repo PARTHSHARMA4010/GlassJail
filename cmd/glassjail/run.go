@@ -14,6 +14,7 @@ import (
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/approve"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/egress"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/intent"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/policy"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
@@ -29,6 +30,7 @@ func runCmd(args []string) int {
 	project := fs.String("project", ".", "project `directory`; relative policy paths are resolved here")
 	noWalls := fs.Bool("no-walls", false, "observe only: report activity without confining the command")
 	noRecord := fs.Bool("no-record", false, "do not record the session")
+	noIntent := fs.Bool("no-tool-calls", false, "do not accept tool-call announcements from the command")
 	out := fs.String("o", "", "also write events as JSON Lines to `file`")
 	verbose := fs.Bool("v", false, "print every program the command runs and every connection it makes")
 	quiet := fs.Bool("q", false, "do not print GlassJail's own messages")
@@ -124,6 +126,24 @@ func runCmd(args []string) int {
 		}
 	}
 
+	// The agent announces its tool calls here, so the record can say which
+	// call each action happened during, and show what was never announced.
+	var tracker *intent.Tracker
+	var announcements *intent.Listener
+	if !*noIntent {
+		if announcements, err = intent.Listen(os.TempDir(), sess.ID); err != nil {
+			errorf("warning: tool calls cannot be announced: %v", err)
+		} else {
+			defer announcements.Close()
+			tracker = intent.NewTracker()
+			if opts.Walls != nil {
+				opts.Walls.Paths = append(opts.Walls.Paths,
+					sandbox.PathRule{Path: announcements.Dir(), Access: sandbox.AccessWrite})
+			}
+			opts.Env = withEnv(opts.Env, []string{intent.EnvSocket + "=" + announcements.Path()})
+		}
+	}
+
 	// sayOnce reports whether a line has not been shown before.
 	var saidMu sync.Mutex
 	said := map[string]bool{}
@@ -139,7 +159,14 @@ func runCmd(args []string) int {
 
 	var ns *netSession
 	var emitMu sync.Mutex // serializes the -o file and terminal output
+	// GlassJail's own helper, which an agent runs to announce a tool call,
+	// is left out of the record: it is not something the agent did.
+	self, _ := os.Executable()
 	emit := func(ev any) {
+		if e, ok := ev.(sandbox.Event); ok && self != "" && e.Resolved == self {
+			return
+		}
+		ev = attribute(ev, tracker)
 		if rec != nil {
 			if err := rec.Record(ev); err != nil {
 				errorf("record event: %v", err)
@@ -154,6 +181,10 @@ func runCmd(args []string) int {
 			}
 		}
 		switch e := ev.(type) {
+		case intent.Event:
+			if *verbose {
+				say("%s", e)
+			}
 		case sandbox.Event:
 			if *verbose && !e.Missing {
 				say("%s", e)
@@ -231,6 +262,9 @@ func runCmd(args []string) int {
 	// refuses is recorded instead of just failing inside the command.
 	if setup != nil {
 		watcher := &connectWatcher{emit: emit}
+		if announcements != nil {
+			watcher.announce = announcements.Path()
+		}
 		if n := setup.resolved.Network; n != nil {
 			watcher.network = n
 			if n.Proxy != nil {
@@ -253,6 +287,10 @@ func runCmd(args []string) int {
 		}
 	}
 
+	if announcements != nil {
+		go announcements.Serve(tracker, func(e intent.Event) { emit(e) })
+	}
+
 	opts.OnEvent = func(e sandbox.Event) { emit(e) }
 	code, err := sandbox.Run(opts)
 	if err != nil {
@@ -262,6 +300,32 @@ func runCmd(args []string) int {
 		ns.stop()
 	}
 	return finish(code)
+}
+
+// attribute marks an event with the tool call the agent said was running
+// when it happened. An event with no tool call is activity the agent did
+// not announce, which is the comparison worth making.
+func attribute(ev any, tracker *intent.Tracker) any {
+	if tracker == nil {
+		return ev
+	}
+	call := tracker.Current()
+	if call == nil {
+		return ev
+	}
+	switch e := ev.(type) {
+	case sandbox.Event:
+		e.Tool, e.Call = call.Label(), call.Seq
+		return e
+	case sandbox.ConnectEvent:
+		e.Tool, e.Call = call.Label(), call.Seq
+		return e
+	case sandbox.FileEvent:
+		e.Tool, e.Call = call.Label(), call.Seq
+		return e
+	default:
+		return ev
+	}
 }
 
 // policySaver returns the function that saves "always" decisions to the

@@ -118,6 +118,28 @@ export interface Files {
   partial?: boolean;
 }
 
+export interface ToolCall {
+  seq: number;
+  tool: string;
+  detail?: string;
+  started: string;
+  ended?: string;
+  programs: number;
+  network: number;
+  files: number;
+  refusals: number;
+  destinations?: string[];
+}
+
+export interface Intent {
+  /** False when the agent announced nothing, leaving nothing to compare. */
+  announced: boolean;
+  calls: ToolCall[];
+  unannounced: number;
+  unannounced_network: number;
+  unannounced_files: number;
+}
+
 export interface Summary {
   session: Session;
   runs: number;
@@ -128,6 +150,7 @@ export interface Summary {
   destinations: Destination[];
   local_sockets: LocalSocket[];
   files: Files;
+  intent: Intent;
 }
 
 export interface ApprovalProcess {

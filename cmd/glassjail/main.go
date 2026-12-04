@@ -19,6 +19,8 @@ Usage:
   glassjail watch      answer approval prompts for a running session
   glassjail ui [session]
                        open a dashboard for a session in your browser
+  glassjail tool-call start|end
+                       announce what an agent is doing, from inside a session
   glassjail sessions   list recorded sessions
   glassjail report [session]
                        summarize what a session did (default: the last one)
@@ -43,6 +45,8 @@ func main() {
 		os.Exit(runCmd(os.Args[2:]))
 	case "watch":
 		os.Exit(watchCmd(os.Stdin, os.Stdout, os.Args[2:]))
+	case "tool-call":
+		os.Exit(toolCallCmd(os.Stdout, os.Args[2:]))
 	case "ui":
 		os.Exit(uiCmd(os.Stdout, os.Args[2:]))
 	case "sessions":

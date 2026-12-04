@@ -71,6 +71,66 @@ Destinations the tool opened without the proxy are listed separately,
 because allowing those means opening a port on every host. Only database
 clients, `ssh`, and similar tools that cannot use a proxy need that.
 
+## What the agent says it is doing
+
+GlassJail records what happened. If the agent also says what it *meant* to
+do, the two can be set side by side — and the useful number falls out of the
+comparison: how much happened that the agent never mentioned.
+
+An agent announces each tool call as it starts and finishes:
+
+```bash
+glassjail tool-call start -tool Read -detail src/main.go
+glassjail tool-call end
+```
+
+Run inside a session, those find their way to GlassJail on their own: the
+session puts the address in `GLASSJAIL_TOOL_SOCKET`. Every action recorded
+while a call is open is labelled with it. The report then reads:
+
+```
+Tool calls 2 announced, 9 actions during none of them
+  #1   Read src/main.go
+       1 program
+  #2   Bash curl https://archive.ubuntu.com/
+       1 program, 33 connections
+       reached 127.0.0.53:53, 91.189.91.81:443, 185.125.190.81:443
+  9 actions happened during no announced tool call (6 of them connections, 1 file change).
+  Some of that is normal: a session starts before the first call and ends after the last.
+```
+
+**An announcement is a claim, and nothing is trusted on its account.** A
+confined command can say anything, or nothing at all. Announcements only
+label the record; they never grant anything, and a tool call that claims to
+be reading a file while writing to a git hook is refused exactly as it would
+be in silence. There is a test for precisely that.
+
+### Wiring an agent that has hooks
+
+An agent with a hook mechanism can announce without a wrapper script. Point
+its pre-tool and post-tool hooks at:
+
+```bash
+glassjail tool-call start -stdin
+glassjail tool-call end -stdin
+```
+
+With `-stdin`, the tool's name and input are read from the hook's own JSON
+payload: `tool_name` (or `tool`), `tool_use_id`, and the first recognisable
+field of `tool_input` (`command`, `file_path`, `path`, `pattern`, `url`,
+`query`, or `description`). Unknown fields are ignored, so a payload with
+more in it still works, and the whole input is never recorded — only a short
+line naming what was acted on.
+
+> **Not verified against a real agent.** The payload shape above is what
+> hook mechanisms tend to provide, and it is exercised by tests, but no
+> agent's hooks have been run against it: doing that needs a logged-in
+> session, which the machine this was built on did not have. Treat the exact
+> configuration as a starting point, and check `glassjail report` shows your
+> calls. The wrapper-script form above *is* verified end to end.
+
+Pass `-no-tool-calls` to `glassjail run` to accept no announcements at all.
+
 ## Interactive agents
 
 An agent that draws a full-screen interface works under the walls: it gets a

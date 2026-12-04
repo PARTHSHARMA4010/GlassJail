@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"time"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/egress"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/intent"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
 )
@@ -78,6 +80,35 @@ type Files struct {
 	Partial  bool          `json:"partial,omitempty"` // recording stopped short of every change
 }
 
+// ToolCall is one tool call the agent announced, and what happened during
+// it. Setting the two side by side is the point: a call that opened a
+// connection while claiming to read a file is worth seeing.
+type ToolCall struct {
+	Seq          int       `json:"seq"`
+	Tool         string    `json:"tool"`
+	Detail       string    `json:"detail,omitempty"`
+	Started      time.Time `json:"started"`
+	Ended        time.Time `json:"ended,omitzero"`
+	Programs     int       `json:"programs"`
+	Network      int       `json:"network"`
+	Files        int       `json:"files"`
+	Refusals     int       `json:"refusals"`
+	Destinations []string  `json:"destinations,omitempty"`
+}
+
+// Intent is what the agent said it was doing, beside what happened.
+type Intent struct {
+	// Announced is false when nothing was announced at all, in which case
+	// there is nothing to compare and the rest is empty.
+	Announced bool       `json:"announced"`
+	Calls     []ToolCall `json:"calls"`
+	// Unannounced counts the recorded actions that fell outside every
+	// announced call.
+	Unannounced        int `json:"unannounced"`
+	UnannouncedNetwork int `json:"unannounced_network"`
+	UnannouncedFiles   int `json:"unannounced_files"`
+}
+
 // Summary describes a session.
 type Summary struct {
 	Session      record.Session  `json:"session"`
@@ -89,15 +120,17 @@ type Summary struct {
 	Destinations []Destination   `json:"destinations"`  // network destinations, blocked ones first
 	LocalSockets []LocalSocket   `json:"local_sockets"` // sockets on this machine
 	Files        Files           `json:"files"`
+	Intent       Intent          `json:"intent"`
 }
 
 // Build summarizes a session from its metadata and events.
 func Build(sess record.Session, events []sandbox.Event, netEvents []egress.Event,
-	direct []sandbox.ConnectEvent, files []sandbox.FileEvent) *Summary {
+	direct []sandbox.ConnectEvent, files []sandbox.FileEvent, tools []intent.Event) *Summary {
 
 	s := &Summary{Session: sess}
 	s.Destinations, s.LocalSockets = summarizeNetwork(netEvents, direct)
 	s.Files = summarizeFiles(files)
+	s.Intent = summarizeIntent(tools, events, direct, files)
 	runs := map[string]int{}
 	nodes := map[int]*Node{}
 	var order []*Node
@@ -244,6 +277,83 @@ func summarizeNetwork(events []egress.Event, direct []sandbox.ConnectEvent) ([]D
 // maxBusiest is how many directories the report names.
 const maxBusiest = 10
 
+// maxDestinationsPerCall is how many destinations one tool call lists.
+const maxDestinationsPerCall = 5
+
+// summarizeIntent sets what the agent announced beside what was recorded.
+func summarizeIntent(tools []intent.Event, execs []sandbox.Event,
+	direct []sandbox.ConnectEvent, files []sandbox.FileEvent) Intent {
+
+	var out Intent
+	bySeq := map[int]*ToolCall{}
+	var order []*ToolCall
+	for _, e := range tools {
+		out.Announced = true
+		call := bySeq[e.Seq]
+		if call == nil {
+			call = &ToolCall{Seq: e.Seq, Tool: e.Tool, Detail: e.Detail, Started: e.Time}
+			bySeq[e.Seq] = call
+			order = append(order, call)
+		}
+		if e.Phase == intent.PhaseEnd {
+			call.Ended = e.Time
+		}
+	}
+	if !out.Announced {
+		return out
+	}
+
+	// Every recorded action belongs to the call it names, or to nothing.
+	count := func(seq int, kind string, denied bool, destination string) {
+		call := bySeq[seq]
+		if call == nil {
+			out.Unannounced++
+			switch kind {
+			case "network":
+				out.UnannouncedNetwork++
+			case "file":
+				out.UnannouncedFiles++
+			}
+			return
+		}
+		switch kind {
+		case "program":
+			call.Programs++
+		case "network":
+			call.Network++
+			if destination != "" && !slices.Contains(call.Destinations, destination) &&
+				len(call.Destinations) < maxDestinationsPerCall {
+				call.Destinations = append(call.Destinations, destination)
+			}
+		case "file":
+			call.Files++
+		}
+		if denied {
+			call.Refusals++
+		}
+	}
+	for _, e := range execs {
+		if !e.Missing {
+			count(e.Call, "program", false, "")
+		}
+	}
+	for _, e := range direct {
+		count(e.Call, "network", e.Decision == sandbox.DecisionDeny, e.Target())
+	}
+	for _, e := range files {
+		if e.Path != "" {
+			count(e.Call, "file", e.Decision == sandbox.DecisionDeny, "")
+		}
+	}
+
+	slices.SortStableFunc(order, func(a, b *ToolCall) int { return cmp.Compare(a.Seq, b.Seq) })
+	out.Calls = make([]ToolCall, len(order))
+	for i, c := range order {
+		out.Calls[i] = *c
+	}
+	return out
+}
+
 // summarizeFiles groups refused file operations by path, and counts the
 // allowed changes by directory.
 func summarizeFiles(events []sandbox.FileEvent) Files {
@@ -315,6 +425,7 @@ func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 	var netEvents []egress.Event
 	var direct []sandbox.ConnectEvent
 	var files []sandbox.FileEvent
+	var tools []intent.Event
 	recorded := 0
 	err := store.Events(sess.ID, func(line []byte) error {
 		var head struct {
@@ -345,6 +456,11 @@ func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 			if json.Unmarshal(line, &e) == nil {
 				files = append(files, e)
 			}
+		case intent.KindTool:
+			var e intent.Event
+			if json.Unmarshal(line, &e) == nil {
+				tools = append(tools, e)
+			}
 		}
 		return nil
 	})
@@ -355,5 +471,5 @@ func Load(store *record.Store, sess *record.Session) (*Summary, error) {
 	// session's metadata still says zero. Report what is actually there.
 	final := *sess
 	final.Events = recorded
-	return Build(final, events, netEvents, direct, files), nil
+	return Build(final, events, netEvents, direct, files, tools), nil
 }

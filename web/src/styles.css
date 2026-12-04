@@ -726,3 +726,65 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- tool calls ---------- */
+
+.calls {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.call {
+  padding: 8px 11px;
+  border-radius: 8px;
+  border-left: 2px solid color-mix(in srgb, var(--live) 45%, transparent);
+  background: var(--bg-sunken);
+}
+
+.call-refused {
+  border-left-color: var(--deny);
+  background: color-mix(in srgb, var(--deny) 8%, var(--bg-sunken));
+}
+
+.call-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.call-seq {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-faint);
+  min-width: 2.4em;
+}
+
+.call-tool {
+  flex: none;
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.call-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+
+.call-did {
+  margin: 3px 0 0 3.4em;
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.call-dests {
+  color: var(--text-dim);
+}

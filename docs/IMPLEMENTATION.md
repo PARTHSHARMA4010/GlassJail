@@ -3,7 +3,7 @@
 Living document: the detailed plan, current status, decisions, and open
 issues. [PLAN.md](PLAN.md) holds the high-level design.
 
-**Last updated:** 2026-12-05 · **Current milestone:** M6 (Hardening), in progress
+**Last updated:** 2026-12-05 · **Current milestone:** M7 (Intent vs reality), done; M8 (v1.0) next
 
 ## Status at a glance
 
@@ -15,9 +15,9 @@ issues. [PLAN.md](PLAN.md) holds the high-level design.
 | M3 Doorman + network | ✅ Done (2026-12-04) | Egress proxy, per-destination rules, live approvals via `glassjail watch` |
 | M4 Flight recorder | ✅ Done (2026-12-04, ahead of M3) | Session store, `sessions`, `report` |
 | M5 Control room | ✅ Done (2026-12-05) | Web dashboard, live approvals in the browser, shareable HTML report |
-| M6 Hardening | 🔄 In progress | Connection interception, agent profiles, `policy suggest` done; fuzzing, benchmarks, emulation remain |
-| M7 Intent vs reality | ⏳ Planned | Agent hook adapters, tool-call attribution |
-| M8 v1.0 | ⏳ Planned | Docs, demo, signed releases |
+| M6 Hardening | ✅ Done (2026-12-05) | Connection and file interception, profiles, `policy suggest`, io_uring closed, fuzzing, benchmarks, security review |
+| M7 Intent vs reality | ✅ Done (2026-12-05) | Tool-call announcements, attribution, unannounced-activity reporting |
+| M8 v1.0 | ⏭️ Next | Docs, demo, signed releases, license |
 
 ## Verified environment
 
@@ -80,6 +80,10 @@ turns any skip into a failure).
 | D44 | `Build` refuses a trap that names bits to test without the test that reads them | That exact mistake shipped: the file traps kept their mask but lost the test when the test field was added, so every file open was intercepted and loading a shared library failed. The check turns that class of error into a build failure |
 | D45 | A trap's own decision function re-checks what the kernel filter was supposed to narrow (a read-only open is allowed outright) | A filter mistake then costs speed rather than breaking every program that loads a library |
 | D46 | The proxy refuses to connect to itself | A request aimed at the proxy would loop, each round consuming another pair of connections |
+| D47 | An agent announces its tool calls over a datagram socket of their own, whose address the session puts in `GLASSJAIL_TOOL_SOCKET` and whose directory the walls grant | The approval channel deliberately refuses callers inside the sandbox, so announcements need a separate channel with a separate purpose: it accepts claims rather than granting anything. Datagrams arrive whole, never block the agent, and cannot be rewritten afterwards |
+| D48 | Announcements grant nothing. Every action is decided exactly as it would be in silence; a call's label only marks the record | A confined command can say anything. The feature's worth comes from comparing claims against the record, which requires the record to be independent of the claims |
+| D49 | Events carry the tool call that was open when they happened; the rest are counted as unannounced | The number worth looking at is how much happened the agent never mentioned, which only exists if attribution is per-event |
+| D50 | GlassJail's own machinery is left out of the record: the announcement socket, the proxy's own port, writes to the standard devices, and runs of GlassJail's own binary | Otherwise every announcement appeared as a connection the agent made, every shell redirect as a file it changed, and every hook invocation as a program it ran |
 
 ## Milestones
 
@@ -251,11 +255,34 @@ Remaining:
 
 - [ ] **I6/I16:** decisions about paths and hosts inside the walls are not a hard boundary (D30, D37). Supervisor-side emulation would make them one
 
-### M7 Intent vs reality
+### M7 Intent vs reality ✅
 
-- [ ] Agent hook adapter (Claude Code first); tool-call spans
-- [ ] Attribute kernel events to tool calls; flag unattributed activity
-- [ ] `glassjail policy suggest` from recorded sessions
+- [x] Announcement channel (`internal/intent`, D47): datagram socket, bounded announcements, nonsense dropped
+- [x] `glassjail tool-call start|end`, with `-stdin` to read an agent hook's own payload
+- [x] Span tracking with nesting and pairing by name, bounded so a command that only announces starts cannot grow the list
+- [x] Per-event attribution (D49) on programs, connections and file changes
+- [x] Report and dashboard sections: what each call did, where it reached, and how much happened during no call
+- [x] GlassJail's own machinery excluded from the record (D50)
+- [x] ~~`glassjail policy suggest`~~ — delivered in M6 (D35)
+- [x] Tests: span logic, the socket, malformed input, hook payloads in several shapes, and two end-to-end runs — a scripted agent whose announced work is attributed correctly while its unannounced work is counted apart, and one that claims to be reading a file while writing to a protected path, which is refused and recorded under the call that lied
+
+Acceptance (dev VM, real binary): a scripted agent announcing two calls
+produces `2 announced, 9 actions during none of them`, with each call's
+programs, connections and destinations listed.
+
+Not verified: wiring a real agent's hooks. That needs a logged-in agent,
+which this machine does not have; the payload handling is tested but the
+configuration is marked unverified in AGENTS.md. The wrapper-script form is
+verified end to end.
+
+Review findings fixed before commit:
+- GlassJail's own announcement socket was recorded as a connection the agent
+  made, so `tool-call end` appeared as network activity inside the call it
+  was closing (D50)
+- Shell redirects to `/dev/null` were recorded as file changes
+- Runs of GlassJail's own helper were counted as programs the agent ran
+- A test used the test binary as the glassjail command, which re-ran the
+  whole suite inside the sandbox; the entry point now dispatches `tool-call`
 
 ### M8 v1.0
 
@@ -337,3 +364,10 @@ Remaining:
   than small examples, then made impossible to repeat (D44) and harmless if
   it ever happens again (D45). Security review pass done; one fix (D46) and
   one documented caveat came out of it. Only I6/I16 remain in M6.
+- **2026-12-05 (M7):** tool-call announcements and attribution (D47-D50). The
+  comparison the plan promised now exists: what the agent said beside what it
+  did, with the leftover counted. Announcements grant nothing, and a test
+  confirms a call that lies about its purpose is refused all the same.
+  Building it exposed that GlassJail's own machinery was showing up as the
+  agent's activity — its announcement socket as connections, its helper as
+  programs, shell redirects as file changes — all now left out. M6 closed.

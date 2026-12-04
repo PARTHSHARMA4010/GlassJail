@@ -23,7 +23,11 @@ type connectWatcher struct {
 	network *policy.Network // nil when the policy does not restrict the network
 	rules   *hostrule.Rules // destination rules, when the policy has a proxy
 	proxy   netip.AddrPort  // GlassJail's own proxy; its own traffic is not recorded
-	emit    func(any)
+	// announce is the socket the command announces its tool calls on.
+	// GlassJail's own channels are left out of the record, or every
+	// announcement would appear as a connection the command made.
+	announce string
+	emit     func(any)
 }
 
 // decide answers one attempt and records it.
@@ -36,10 +40,17 @@ func (w *connectWatcher) decide(a sandbox.ConnectAttempt) sandbox.ConnectVerdict
 }
 
 // silent reports attempts that are not worth recording: GlassJail's own
-// proxy channel, which would otherwise appear for every request the command
-// makes through it.
+// channels, which would otherwise appear for every request the command
+// makes through the proxy and every tool call it announces.
 func (w *connectWatcher) silent(a sandbox.ConnectAttempt) bool {
-	return w.proxy.IsValid() && a.Addr == w.proxy
+	switch {
+	case w.proxy.IsValid() && a.Addr == w.proxy:
+		return true
+	case w.announce != "" && a.UnixPath == w.announce:
+		return true
+	default:
+		return false
+	}
 }
 
 func (w *connectWatcher) verdict(a sandbox.ConnectAttempt) sandbox.ConnectVerdict {
@@ -48,7 +59,7 @@ func (w *connectWatcher) verdict(a sandbox.ConnectAttempt) sandbox.ConnectVerdic
 		return sandbox.ConnectVerdict{Reason: "the destination could not be read"}
 
 	case w.silent(a):
-		return sandbox.ConnectVerdict{Allow: true, Reason: "GlassJail's proxy"}
+		return sandbox.ConnectVerdict{Allow: true, Reason: "GlassJail's own channel"}
 
 	// Local sockets are governed by the filesystem walls on kernels that
 	// support it, and by scoping for named ones. Record them either way:

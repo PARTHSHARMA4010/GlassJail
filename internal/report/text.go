@@ -50,6 +50,7 @@ func WriteText(w io.Writer, s *Summary, all bool) {
 		fmt.Fprintf(w, "  %5d  %s\n", p.Runs, p.Path)
 	}
 
+	writeIntent(w, s, all)
 	writeFiles(w, s, all)
 	writeNetwork(w, s, all)
 
@@ -77,6 +78,68 @@ func WriteText(w io.Writer, s *Summary, all bool) {
 			}
 			fmt.Fprintf(w, "  %9s  %s\n", "+"+offset(e.Time.Sub(sess.Started)), e)
 		}
+	}
+}
+
+// writeIntent prints what the agent said it was doing beside what
+// happened, and how much happened that it never mentioned.
+func writeIntent(w io.Writer, s *Summary, all bool) {
+	in := s.Intent
+	if !in.Announced {
+		return
+	}
+	fmt.Fprintf(w, "\nTool calls %d announced", len(in.Calls))
+	if in.Unannounced > 0 {
+		fmt.Fprintf(w, ", %d action%s during none of them", in.Unannounced, plural(in.Unannounced))
+	}
+	fmt.Fprintln(w)
+
+	for i, c := range in.Calls {
+		if !all && i == defaultDestinations {
+			fmt.Fprintf(w, "  … %d more (use -all)\n", len(in.Calls)-i)
+			break
+		}
+		label := c.Tool
+		if c.Detail != "" {
+			label += " " + c.Detail
+		}
+		fmt.Fprintf(w, "  #%-3d %s\n", c.Seq, truncate(label, 90))
+		parts := []string{}
+		if c.Programs > 0 {
+			parts = append(parts, fmt.Sprintf("%d program%s", c.Programs, plural(c.Programs)))
+		}
+		if c.Network > 0 {
+			parts = append(parts, fmt.Sprintf("%d connection%s", c.Network, plural(c.Network)))
+		}
+		if c.Files > 0 {
+			parts = append(parts, fmt.Sprintf("%d file change%s", c.Files, plural(c.Files)))
+		}
+		if c.Refusals > 0 {
+			parts = append(parts, fmt.Sprintf("%d REFUSED", c.Refusals))
+		}
+		if len(parts) == 0 {
+			parts = append(parts, "nothing recorded")
+		}
+		fmt.Fprintf(w, "       %s\n", strings.Join(parts, ", "))
+		if len(c.Destinations) > 0 {
+			fmt.Fprintf(w, "       reached %s\n", strings.Join(c.Destinations, ", "))
+		}
+	}
+
+	if in.Unannounced > 0 {
+		fmt.Fprintf(w, "  %d action%s happened during no announced tool call", in.Unannounced, plural(in.Unannounced))
+		var detail []string
+		if in.UnannouncedNetwork > 0 {
+			detail = append(detail, fmt.Sprintf("%d of them connections", in.UnannouncedNetwork))
+		}
+		if in.UnannouncedFiles > 0 {
+			detail = append(detail, fmt.Sprintf("%d file change%s", in.UnannouncedFiles, plural(in.UnannouncedFiles)))
+		}
+		if len(detail) > 0 {
+			fmt.Fprintf(w, " (%s)", strings.Join(detail, ", "))
+		}
+		fmt.Fprintln(w, ".")
+		fmt.Fprintln(w, "  Some of that is normal: a session starts before the first call and ends after the last.")
 	}
 }
 

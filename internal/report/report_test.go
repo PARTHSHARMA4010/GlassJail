@@ -41,7 +41,7 @@ func sampleSession() record.Session {
 }
 
 func TestBuild(t *testing.T) {
-	s := Build(sampleSession(), sampleEvents(), nil, nil, nil)
+	s := Build(sampleSession(), sampleEvents(), nil, nil, nil, nil)
 	if s.Runs != 4 || s.Lookups != 1 {
 		t.Errorf("runs = %d, lookups = %d; want 4, 1", s.Runs, s.Lookups)
 	}
@@ -64,7 +64,7 @@ func TestReexecShowsLatestProgram(t *testing.T) {
 	s := Build(sampleSession(), []sandbox.Event{
 		exec(0, 10, 1, "/bin/sh", "sh", "-c", "exec ls"),
 		exec(1, 10, 1, "/usr/bin/ls", "ls"),
-	}, nil, nil, nil)
+	}, nil, nil, nil, nil)
 	if len(s.Tree) != 1 || s.Tree[0].Path != "/usr/bin/ls" {
 		t.Errorf("tree = %+v, want one process now running ls", s.Tree)
 	}
@@ -89,7 +89,7 @@ func TestNetworkSummary(t *testing.T) {
 		end(5, 10, 10),
 	}
 	events[0].Process = "git push"
-	s := Build(sampleSession(), nil, events, nil, nil)
+	s := Build(sampleSession(), nil, events, nil, nil, nil)
 
 	if len(s.Destinations) != 3 {
 		t.Fatalf("destinations = %+v", s.Destinations)
@@ -139,7 +139,7 @@ func TestFileSummary(t *testing.T) {
 		// The notice that recording stopped short carries no path.
 		file(sandbox.FileWrite, "", "", sandbox.DecisionAllow, "after 20000 changes, further allowed ones are not recorded"),
 	}
-	s := Build(sampleSession(), nil, nil, nil, events)
+	s := Build(sampleSession(), nil, nil, nil, events, nil)
 	f := s.Files
 
 	if f.Changed != 3 {
@@ -200,7 +200,7 @@ func TestDirectConnectionsInSummary(t *testing.T) {
 	proxied := []egress.Event{
 		netEvent(egress.KindNet, 1, "10.1.2.3", 5432, egress.DecisionAllow, "rule: db"),
 	}
-	s := Build(sampleSession(), nil, proxied, direct, nil)
+	s := Build(sampleSession(), nil, proxied, direct, nil, nil)
 
 	type key struct {
 		host   string
@@ -243,7 +243,7 @@ func TestDirectConnectionsInSummary(t *testing.T) {
 
 func TestWriteText(t *testing.T) {
 	var b bytes.Buffer
-	WriteText(&b, Build(sampleSession(), sampleEvents(), nil, nil, nil), false)
+	WriteText(&b, Build(sampleSession(), sampleEvents(), nil, nil, nil, nil), false)
 	out := b.String()
 	for _, want := range []string{
 		"Session   20261204-180000-aaaa",
@@ -272,7 +272,7 @@ func TestWriteTextIncompleteAndTruncated(t *testing.T) {
 		events = append(events, exec(i, 100+i, 1, "/usr/bin/true", "true"))
 	}
 	var b bytes.Buffer
-	WriteText(&b, Build(sess, events, nil, nil, nil), false)
+	WriteText(&b, Build(sess, events, nil, nil, nil, nil), false)
 	out := b.String()
 	for _, want := range []string{"incomplete", "… 40 more (use -all)", "… 20 more (use -all)"} {
 		if !strings.Contains(out, want) {
@@ -280,7 +280,7 @@ func TestWriteTextIncompleteAndTruncated(t *testing.T) {
 		}
 	}
 	b.Reset()
-	WriteText(&b, Build(sess, events, nil, nil, nil), true)
+	WriteText(&b, Build(sess, events, nil, nil, nil, nil), true)
 	if strings.Contains(b.String(), "more (use -all)") {
 		t.Error("-all output was truncated")
 	}
