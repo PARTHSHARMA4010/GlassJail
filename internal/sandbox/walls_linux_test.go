@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -42,6 +43,11 @@ func runHelper(spec string) int {
 	case "connect":
 		var c net.Conn
 		if c, err = net.DialTimeout("tcp", arg, 5*time.Second); err == nil {
+			c.Close()
+		}
+	case "unix":
+		var c net.Conn
+		if c, err = net.DialTimeout("unix", arg, 5*time.Second); err == nil {
 			c.Close()
 		}
 	case "signal":
@@ -111,6 +117,27 @@ func helper(t *testing.T, walls *Walls, spec string) runResult {
 	// The race detector otherwise sleeps a second before every exit.
 	env := []string{helperEnv + "=" + spec, "GORACE=atexit_sleep_ms=0"}
 	return runWith(t, Options{Argv: []string{exe}, Env: env, Walls: walls})
+}
+
+// echoServer starts a loopback server that accepts and closes, and returns
+// its port.
+func echoServer(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
 }
 
 func writeFile(t *testing.T, path, data string, mode os.FileMode) {
@@ -260,6 +287,108 @@ func TestLeftoverProcessesAreEnded(t *testing.T) {
 		if b, err := os.ReadFile(p); err == nil && bytes.Equal(b, []byte("sleep\x00"+marker+"\x00")) {
 			t.Errorf("leftover process still running: %s", p)
 		}
+	}
+}
+
+// Connections a process opens itself are reported, and a refusal takes
+// effect: the call never runs.
+func TestWatchesDirectConnections(t *testing.T) {
+	kerneltest.Require(t, kernel.Probe().SeccompNotif, "seccomp user-notify")
+	port := echoServer(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := fmt.Sprintf("127.0.0.1:%d", port)
+
+	for _, allow := range []bool{true, false} {
+		t.Run(fmt.Sprintf("allow=%v", allow), func(t *testing.T) {
+			var mu sync.Mutex
+			var seen []ConnectAttempt
+			opts := Options{
+				Argv: []string{exe},
+				Env:  []string{helperEnv + "=connect:" + target, "GORACE=atexit_sleep_ms=0"},
+				OnConnect: func(a ConnectAttempt) ConnectVerdict {
+					mu.Lock()
+					seen = append(seen, a)
+					mu.Unlock()
+					return ConnectVerdict{Allow: allow, Errno: syscall.EACCES}
+				},
+			}
+			r := runWith(t, opts)
+			want := helperOK
+			if !allow {
+				want = helperDenied
+			}
+			if r.code != want {
+				t.Errorf("exit = %d, want %d\nstderr: %s", r.code, want, r.stderr)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			var found bool
+			for _, a := range seen {
+				if a.Addr.String() == target {
+					found = true
+					if !a.Known || a.Err != nil || a.Pid <= 0 {
+						t.Errorf("attempt = %+v, want a known destination", a)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("the connection to %s was not reported; saw %+v", target, seen)
+			}
+		})
+	}
+}
+
+// A local socket is reported with its path, so a connection to something
+// like a container daemon is visible.
+func TestWatchesLocalSockets(t *testing.T) {
+	kerneltest.Require(t, kernel.Probe().SeccompNotif, "seccomp user-notify")
+	dir, err := os.MkdirTemp("/tmp", "gj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "probe.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var paths []string
+	runWith(t, Options{
+		Argv: []string{exe},
+		Env:  []string{helperEnv + "=unix:" + sock, "GORACE=atexit_sleep_ms=0"},
+		OnConnect: func(a ConnectAttempt) ConnectVerdict {
+			mu.Lock()
+			if a.UnixPath != "" {
+				paths = append(paths, a.UnixPath)
+			}
+			mu.Unlock()
+			return ConnectVerdict{Allow: true}
+		},
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(paths, sock) {
+		t.Errorf("local socket paths = %q, want %s", paths, sock)
 	}
 }
 

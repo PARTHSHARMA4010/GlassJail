@@ -52,7 +52,10 @@ func Run(opts Options) (int, error) {
 	if env == nil {
 		env = os.Environ()
 	}
-	planJSON, err := json.Marshal(plan{Argv: opts.Argv, Env: env, Walls: opts.Walls})
+	planJSON, err := json.Marshal(plan{
+		Argv: opts.Argv, Env: env, Walls: opts.Walls,
+		WatchConnections: opts.OnConnect != nil,
+	})
 	if err != nil {
 		return ExitInternal, fmt.Errorf("sandbox: %w", err)
 	}
@@ -149,6 +152,9 @@ func Run(opts Options) (int, error) {
 	served := make(chan error, 1)
 	go func() {
 		served <- l.Serve(func(n *seccomp.Notification) seccomp.Verdict {
+			if n.Data.Nr == int32(sys.SysConnect) {
+				return decideConnect(l, n, opts.OnConnect)
+			}
 			onEvent(execEvent(l, n))
 			return seccomp.Verdict{Allow: true}
 		})
@@ -170,6 +176,39 @@ func Run(opts Options) (int, error) {
 		return code, fmt.Errorf("sandbox: %w", err)
 	}
 	return exitStatus(waitErr)
+}
+
+// decideConnect asks the policy about a paused connection and records what
+// happened.
+//
+// A refusal is exact: the call never runs. An approval lets the call
+// continue, and the kernel's own rules still apply to it, so an approval
+// cannot widen what the walls allow. The address is read from the calling
+// process's memory, which that process could change afterwards, so an
+// approval is a statement about what was asked for rather than a guarantee
+// about where the connection ends up; the walls remain the boundary.
+func decideConnect(l *seccomp.Listener, n *seccomp.Notification,
+	decide func(ConnectAttempt) ConnectVerdict) seccomp.Verdict {
+
+	attempt, err := describeConnect(l, n)
+	switch {
+	case err != nil:
+		// The destination could not be read. The policy still decides, and
+		// records it, but with nothing to judge it will refuse.
+		attempt.Err = err
+	case !attempt.Known:
+		return seccomp.Verdict{Allow: true} // a kernel interface, with no destination
+	}
+
+	v := decide(attempt)
+	if v.Allow {
+		return seccomp.Verdict{Allow: true}
+	}
+	errno := v.Errno
+	if errno == 0 {
+		errno = syscall.EACCES
+	}
+	return seccomp.Verdict{Allow: false, Errno: errno}
 }
 
 // exitStatus converts a Wait error into a shell-style exit status.

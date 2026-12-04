@@ -33,6 +33,9 @@ type plan struct {
 	Argv  []string `json:"argv"`
 	Env   []string `json:"env"`
 	Walls *Walls   `json:"walls,omitempty"`
+	// WatchConnections adds connect(2) to the intercepted calls, so
+	// connections a process opens itself are recorded and decided.
+	WatchConnections bool `json:"watch_connections,omitempty"`
 }
 
 // MaybeLaunch must be the first call in main, and in TestMain of packages
@@ -84,7 +87,7 @@ func launch() int {
 		}
 	}
 
-	prog, err := seccomp.Build(execFilter())
+	prog, err := seccomp.Build(filterSpec(p.WatchConnections))
 	if err != nil {
 		return fail(ExitInternal, "%v", err)
 	}
@@ -132,10 +135,14 @@ func envValue(env []string, name string) string {
 	return ""
 }
 
-func execFilter() seccomp.FilterSpec {
+func filterSpec(watchConnections bool) seccomp.FilterSpec {
+	notify := []uint32{sys.SysExecve, sys.SysExecveat}
+	if watchConnections {
+		notify = append(notify, sys.SysConnect)
+	}
 	return seccomp.FilterSpec{
 		Arch:      sys.AuditArch,
 		RejectX32: sys.RejectX32,
-		Notify:    []uint32{sys.SysExecve, sys.SysExecveat},
+		Notify:    notify,
 	}
 }

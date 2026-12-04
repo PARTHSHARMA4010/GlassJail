@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/netip"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -19,18 +22,128 @@ const (
 	ExitNotFound      = 127 // the command was not found
 )
 
-// KindExec marks an event for a program execution (execve or execveat).
-const KindExec = "exec"
+// Event kinds.
+const (
+	KindExec    = "exec"    // a program was executed (execve or execveat)
+	KindConnect = "connect" // a process tried to open a connection itself
+)
+
+// Connection decisions.
+const (
+	DecisionAllow = "allow"
+	DecisionDeny  = "deny"
+)
 
 // Options configures Run.
 type Options struct {
-	Argv    []string    // command and arguments
-	Env     []string    // the command's environment; nil means the supervisor's own
-	Walls   *Walls      // confinement; nil observes without confining
-	Stdin   io.Reader   // defaults to os.Stdin
-	Stdout  io.Writer   // defaults to os.Stdout
-	Stderr  io.Writer   // defaults to os.Stderr
-	OnEvent func(Event) // called sequentially for each event; may be nil
+	Argv   []string  // command and arguments
+	Env    []string  // the command's environment; nil means the supervisor's own
+	Walls  *Walls    // confinement; nil observes without confining
+	Stdin  io.Reader // defaults to os.Stdin
+	Stdout io.Writer // defaults to os.Stdout
+	Stderr io.Writer // defaults to os.Stderr
+	// OnEvent receives each observed event. It may be called from several
+	// goroutines at once.
+	OnEvent func(Event)
+	// OnConnect decides what to do when a process opens a connection
+	// itself, rather than through a proxy. Nil allows them all. It may be
+	// called from several goroutines at once, and may block: other activity
+	// in the sandbox continues to be handled.
+	OnConnect func(ConnectAttempt) ConnectVerdict
+}
+
+// ConnectAttempt is a process asking to open a connection.
+type ConnectAttempt struct {
+	Pid      int
+	Addr     netip.AddrPort // the destination, for network sockets
+	UnixPath string         // the destination, for local sockets
+	Abstract bool           // a local socket with a name rather than a path
+	// Known is false for kernel interfaces such as netlink, which carry no
+	// destination. Those are always allowed and never recorded.
+	Known bool
+	// Err is set when the destination could not be read, which leaves
+	// nothing to judge.
+	Err error
+}
+
+// Event builds the record of this attempt and the decision made about it.
+func (a ConnectAttempt) Event(v ConnectVerdict) ConnectEvent {
+	e := ConnectEvent{
+		Time: time.Now().UTC(), Kind: KindConnect, Pid: a.Pid,
+		UnixPath: a.UnixPath, Abstract: a.Abstract,
+		Decision: DecisionDeny, Reason: v.Reason,
+	}
+	if v.Allow {
+		e.Decision = DecisionAllow
+	}
+	if a.Addr.IsValid() {
+		e.Host, e.Port = a.Addr.Addr().String(), int(a.Addr.Port())
+	}
+	if a.Err != nil {
+		e.Err = a.Err.Error()
+	}
+	return e
+}
+
+// Dest describes the attempt's destination for a person to read.
+func (a ConnectAttempt) Dest() string {
+	switch {
+	case a.Abstract:
+		return "local socket @" + a.UnixPath
+	case a.UnixPath != "":
+		return "local socket " + a.UnixPath
+	default:
+		return a.Addr.String()
+	}
+}
+
+// ConnectVerdict is the decision about one attempt.
+type ConnectVerdict struct {
+	Allow bool
+	Errno syscall.Errno // returned to the caller when Allow is false; default EACCES
+	// Reason is recorded and shown to the person; for example
+	// "the policy sends network traffic through the proxy".
+	Reason string
+}
+
+// ConnectEvent records a connection a process tried to open itself.
+type ConnectEvent struct {
+	Time     time.Time `json:"time"`
+	Kind     string    `json:"kind"`
+	Pid      int       `json:"pid"`
+	Host     string    `json:"host,omitempty"` // the destination address
+	Port     int       `json:"port,omitempty"`
+	UnixPath string    `json:"unix_path,omitempty"` // for local sockets
+	Abstract bool      `json:"abstract,omitempty"`
+	Decision string    `json:"decision"`
+	Reason   string    `json:"reason,omitempty"`
+	Err      string    `json:"error,omitempty"`
+}
+
+// Target names what the process was reaching for.
+func (e ConnectEvent) Target() string {
+	switch {
+	case e.Abstract:
+		return "local socket @" + e.UnixPath
+	case e.UnixPath != "":
+		return "local socket " + e.UnixPath
+	case e.Port != 0:
+		return net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
+	default:
+		return e.Host
+	}
+}
+
+// String renders the event as one readable line.
+func (e ConnectEvent) String() string {
+	line := fmt.Sprintf("direct %-5s %s", e.Decision, e.Target())
+	if e.Reason != "" {
+		line += ": " + e.Reason
+	}
+	if e.Err != "" {
+		line += " [" + e.Err + "]"
+	}
+	return fmt.Sprintf("%s [%d] %s", KindConnect, e.Pid, line)
 }
 
 // Access is a set of permissions on a path and everything beneath it.
