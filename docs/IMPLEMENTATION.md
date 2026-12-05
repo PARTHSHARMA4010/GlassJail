@@ -84,7 +84,7 @@ turns any skip into a failure).
 | D47 | An agent announces its tool calls over a datagram socket of their own, whose address the session puts in `GLASSJAIL_TOOL_SOCKET` and whose directory the walls grant | The approval channel deliberately refuses callers inside the sandbox, so announcements need a separate channel with a separate purpose: it accepts claims rather than granting anything. Datagrams arrive whole, never block the agent, and cannot be rewritten afterwards |
 | D48 | Announcements grant nothing. Every action is decided exactly as it would be in silence; a call's label only marks the record | A confined command can say anything. The feature's worth comes from comparing claims against the record, which requires the record to be independent of the claims |
 | D49 | Events carry the tool call that was open when they happened; the rest are counted as unannounced | The number worth looking at is how much happened the agent never mentioned, which only exists if attribution is per-event |
-| D57 | A decision GlassJail makes about a path or an address is carried out by the supervisor, which performs the call itself and answers with the result | The kernel reads those arguments a second time, out of memory the process can rewrite in between, so an approval it ran was a statement about what was asked for rather than about what happened. Measured: 26 of 400 opens, 30 of 400 connections and 29 of 400 datagrams used to land on the refused target when a second thread rewrote it; now none do |
+| D57 | A decision GlassJail makes about a path or an address is carried out by the supervisor, which performs the call itself and answers with the result | The kernel reads those arguments a second time, out of memory the process can rewrite in between, so an approval it ran was a statement about what was asked for rather than about what happened. Measured in one run with the fix removed: 8 of 400 opens and 23 of 800 renames landed on a refused path, and 27 of 400 connections and 22 of 400 datagrams reached a refused address. The figures move from run to run, as a race does; they are now zero |
 | D58 | An allowed open is performed with openat2 and RESOLVE_NO_SYMLINKS on the already-resolved path, and the descriptor is handed over with SECCOMP_IOCTL_NOTIF_ADDFD | Resolving the path again would let a component be replaced by a symbolic link after the check. Installing the descriptor and answering the call is one kernel operation, so there is no moment where one has happened without the other |
 | D59 | Other file operations are performed against a descriptor for the directory the policy saw, by the name within it | unlink, rename, link, symlink, mkdir and truncate have no descriptor to return, so the directory is what gets pinned. `rmdir` joined the watched calls at the same time: on amd64 it was missing, so a protected directory could be removed unseen |
 | D60 | Enforcement happens only where the policy actually chooses — `ConnectVerdict.Pin` | With no network section there is nothing to enforce, and performing every connection would change signal behaviour and cost a slot for no benefit. The proxy's own port is pinned even though it is GlassJail's own channel, because the kernel's port rule is by port only and would otherwise allow that port on another host |
@@ -398,7 +398,7 @@ by having the supervisor perform what it allows (D57-D62).
 - [x] `unlink`, `rename`, `link`, `symlink`, `mkdir`, `truncate` — performed against a pinned directory descriptor
 - [x] Datagram sends — performed where the policy restricts the destination, refused where they cannot be
 - [x] `rmdir` added to the watched calls (it was missing on amd64, so a protected directory could be removed unseen)
-- [x] Four race tests, each failing without its fix: an open, a rename, a connection, a datagram, with a second thread rewriting the target in a loop
+- [x] Four race tests, each failing without its fix: an open, a rename, a connection, a datagram, with a second thread rewriting the target in a loop. Each counts the landings rather than merely noticing one, so the failure says how often the race was won
 - [x] A regression test for calls made from a thread rather than a process (D62), which is how curl resolves names
 - [x] Browser tests for the dashboard (D63), live and saved, in CI (I12, I13 closed)
 - [x] A failing test when the kernel's Landlock is newer than this code knows about (D64)
@@ -442,6 +442,26 @@ anywhere.
   requested, because their numbers cannot be verified here. A test fails if
   the kernel has them (D64).
 
+
+### A correction ✅
+
+The figures first published for the file races were wrong, and the mistake
+is worth recording. `TestOpenCannotBeRacedPastTheDecision` and the rename
+test only checked whether the refused path *existed* afterwards; their
+failure message reported how many operations had been **refused**, which is
+a different number entirely. "26 of 400 opens landed on the protected file"
+was that refusal count, misread — it appeared in the README, the policy
+reference, this runbook and the v0.2.0 tag message.
+
+Both tests now count the landings: the open race appends a byte through
+every descriptor it is given, so the refused file's size is exactly how many
+opens landed on it, and the rename race numbers its destinations so each
+landing leaves its own file. Measured again with the fix removed: 8 of 400
+opens, 23 of 800 renames, 27 of 400 connections, 22 of 400 datagrams. The
+connection and datagram figures were always counted and were right.
+
+Found while building the demo, by reading the captured output of the failing
+test instead of the sentence that had been written about it.
 
 ### Portability ✅
 
@@ -575,9 +595,9 @@ three that restore the repository's own GitHub login.
   back to the kernel, which read that path or address again out of memory
   the process could rewrite in between; now the supervisor performs the
   call itself and answers with the result (D57-D62). Four race tests
-  measure it: a second thread rewriting the target in a loop used to win 26
-  opens, 30 connections and 29 datagrams out of 400 each, and now wins
-  none. Finding it work with real tools took two bugs of its own: a
+  measure it: with the fix removed, a second thread rewriting the target in
+  a loop won 8 of 400 opens, 23 of 800 renames, 27 of 400 connections and
+  22 of 400 datagrams in one run, and wins none now. Finding it work with real tools took two bugs of its own: a
   notification names a *thread*, and `pidfd_open` wants a process, so every
   name lookup curl made was refused until descriptors were looked up
   through the thread's process (D62); and `O_DIRECTORY` is a different

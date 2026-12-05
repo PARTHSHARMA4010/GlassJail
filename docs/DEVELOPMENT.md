@@ -74,6 +74,7 @@ git config --local user.email "146720781+PARTHSHARMA4010@users.noreply.github.co
 | Full test suite inside the VM | `make test-vm` |
 | The dashboard in a real browser | `make test-browser` (once: `cd web && npx playwright install chromium` inside the VM) |
 | The checks behind the documentation's claims | the scripts in [dev/checks/](../dev/checks) — run any of them inside Linux |
+| Rebuild the demo video | see [demo/README.md](../demo/README.md) |
 | Fuzz a parser | `go test -run xxx -fuzz FuzzParse ./internal/policy/` (or `./internal/hostrule/`) |
 | Build the dashboard | `make web` |
 | Check the committed dashboard matches its source | `make web-check` |

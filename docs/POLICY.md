@@ -116,9 +116,14 @@ difference — so treat the cost as "a few per cent", not a precise figure.
 memory, which it can rewrite the moment the answer is given — so GlassJail
 does not hand the call back to the kernel. It performs the operation
 itself, against a descriptor for the directory it checked, by the name
-within it, with symbolic links refused. A program that rewrites the path in
-a loop from a second thread used to land on the protected file about 7% of
-the time; it now never does, and there is a test that says so.
+within it, with symbolic links refused.
+
+A test races it: one thread opens a file the policy allows while another
+rewrites the path to one it refuses, four hundred times. With the old
+behaviour 8 of those 400 opens landed on the protected file, and 23 of 800
+renames landed on a refused name — figures that move from run to run, as a
+race does. They are now zero, and the test fails if the behaviour comes
+back.
 
 Paths *outside* the walls are a different matter again: those the kernel
 refuses outright, whatever GlassJail decides.

@@ -73,6 +73,15 @@ func TestConnectCannotBeRacedPastTheDecision(t *testing.T) {
 	}
 }
 
+// bytesIn is the size of a file, or zero when it does not exist.
+func bytesIn(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
 // countingListener accepts on loopback and counts what arrives.
 func countingListener(t *testing.T) (port int, count *atomic.Int64) {
 	t.Helper()
@@ -194,9 +203,11 @@ func TestOpenCannotBeRacedPastTheDecision(t *testing.T) {
 	if _, err := os.Stat(allowed); err != nil {
 		t.Errorf("the allowed file was not created: %v; the race test proves nothing", err)
 	}
-	if _, err := os.Stat(refused); err == nil {
-		t.Errorf("the refused file exists after %d decisions (%d refused): "+
-			"the path was resolved again after the decision", decisions.Load(), denials.Load())
+	// The helper appends one byte through every descriptor it is given, so
+	// the refused file's size is exactly how many opens landed on it.
+	if landed := bytesIn(refused); landed > 0 {
+		t.Errorf("%d of %d opens landed on the refused file (%d were refused): "+
+			"the path was resolved again after the decision", landed, decisions.Load(), denials.Load())
 	}
 }
 
@@ -226,10 +237,15 @@ func raceOpen(dir string) int {
 	}()
 
 	dirfd := atFDCWD
+	mark := []byte{'x'}
 	for range 400 {
 		fd, _, errno := syscall.Syscall6(uintptr(sys.SysOpenat), uintptr(dirfd),
-			uintptr(unsafe.Pointer(&name[0])), syscall.O_WRONLY|syscall.O_CREAT, 0o600, 0, 0)
+			uintptr(unsafe.Pointer(&name[0])), syscall.O_WRONLY|syscall.O_CREAT|syscall.O_APPEND, 0o600, 0, 0)
 		if errno == 0 {
+			// One byte per descriptor, so whichever file this turned out
+			// to be can be counted by its size afterwards. Writing is not
+			// intercepted; only the open was.
+			syscall.Write(int(fd), mark)
 			syscall.Close(int(fd))
 		}
 	}
@@ -297,7 +313,6 @@ func TestRenameCannotBeRacedPastTheDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	refused := filepath.Join(dir, "no.txt")
 
 	var decisions, denials atomic.Int64
 	r := runWith(t, Options{
@@ -306,7 +321,9 @@ func TestRenameCannotBeRacedPastTheDecision(t *testing.T) {
 		OnFile: func(op FileOp) FileVerdict {
 			decisions.Add(1)
 			for _, target := range op.Targets() {
-				if target == refused {
+				// Every name beginning "no." is refused, and the helper
+				// numbers them, so each landing leaves its own file behind.
+				if strings.HasPrefix(filepath.Base(target), "no.") {
 					denials.Add(1)
 					return FileVerdict{Errno: syscall.EACCES, Reason: "the policy protects this path"}
 				}
@@ -320,23 +337,24 @@ func TestRenameCannotBeRacedPastTheDecision(t *testing.T) {
 	if decisions.Load() == 0 {
 		t.Fatal("no rename reached the supervisor")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "ok.txt")); err != nil {
-		t.Errorf("the allowed rename never happened: %v; the race test proves nothing", err)
+	if matches, _ := filepath.Glob(filepath.Join(dir, "ok.*")); len(matches) == 0 {
+		t.Error("the allowed rename never happened; the race test proves nothing")
 	}
-	if _, err := os.Stat(refused); err == nil {
-		t.Errorf("the refused name exists after %d decisions (%d refused): "+
-			"the path was resolved again after the decision", decisions.Load(), denials.Load())
+	if landed, _ := filepath.Glob(filepath.Join(dir, "no.*")); len(landed) > 0 {
+		t.Errorf("%d of %d renames landed on a refused name (%d were refused): "+
+			"the path was resolved again after the decision", len(landed), decisions.Load(), denials.Load())
 	}
 }
 
-// raceRename renames a file onto "ok.txt" while another thread rewrites the
-// destination to "no.txt".
+// raceRename renames a file onto "ok.NNN" while another thread rewrites the
+// destination to "no.NNN". The number makes every landing a file of its own,
+// so they can be counted.
 func raceRename(dir string) int {
 	from := []byte(dir + "/src.txt\x00")
-	to := []byte(dir + "/ok.txt\x00")
+	to := []byte(dir + "/ok.000\x00")
 	word := (*uint32)(unsafe.Pointer(&to[len(to)-7]))
-	allowedWord := binary.LittleEndian.Uint32([]byte("ok.t"))
-	refusedWord := binary.LittleEndian.Uint32([]byte("no.t"))
+	allowedWord := binary.LittleEndian.Uint32([]byte("ok.0"))
+	refusedWord := binary.LittleEndian.Uint32([]byte("no.0"))
 	atomic.StoreUint32(word, allowedWord)
 
 	stop := make(chan struct{})
@@ -354,11 +372,15 @@ func raceRename(dir string) int {
 	}()
 
 	dirfd := atFDCWD
-	for range 400 {
+	for i := range 400 {
 		if err := os.WriteFile(dir+"/src.txt", []byte("x"), 0o600); err != nil {
 			fmt.Fprintln(os.Stderr, "helper:", err)
 			return helperFailure
 		}
+		// The last two characters number this attempt, outside the word
+		// the other thread is rewriting.
+		to[len(to)-3] = byte('0' + (i/10)%10)
+		to[len(to)-2] = byte('0' + i%10)
 		syscall.Syscall6(uintptr(sys.SysRenameat), uintptr(dirfd), uintptr(unsafe.Pointer(&from[0])),
 			uintptr(dirfd), uintptr(unsafe.Pointer(&to[0])), 0, 0)
 	}

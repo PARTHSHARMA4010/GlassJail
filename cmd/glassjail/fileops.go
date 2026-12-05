@@ -28,21 +28,31 @@ type fileWatcher struct {
 	protect  []string // paths that may not change
 	writable []string // paths the walls allow writing, including the standard devices
 	devices  []string // the standard devices, whose use says nothing worth recording
+	// announce is the directory holding the socket the command announces
+	// its tool calls on. GlassJail's own machinery is left out of the
+	// record, and allowed whatever the policy says about the directory it
+	// happens to live in: a tool call announcing itself is not a file the
+	// agent changed, and refusing it would silence the announcement.
+	announce string
 	emit     func(any)
 
 	recorded atomic.Int64
 	noticed  atomic.Bool
 }
 
-func newFileWatcher(r *policy.Resolved, emit func(any)) *fileWatcher {
+func newFileWatcher(r *policy.Resolved, announce string, emit func(any)) *fileWatcher {
 	var devices []string
 	for _, d := range sandbox.StandardDevices() {
 		devices = append(devices, d.Path)
+	}
+	if announce != "" {
+		announce = policy.Canonicalize(announce)
 	}
 	return &fileWatcher{
 		protect:  r.Protect,
 		writable: append(append([]string(nil), r.Write...), devices...),
 		devices:  devices,
+		announce: announce,
 		emit:     emit,
 	}
 }
@@ -54,7 +64,9 @@ func (w *fileWatcher) decide(op sandbox.FileOp) sandbox.FileVerdict {
 	v := w.verdict(op)
 	// Writing to /dev/null or a terminal is not a change worth recording;
 	// a shell redirect would otherwise show up as a file the agent edited.
-	if v.Allow && w.onlyDevices(op) {
+	// Nor is GlassJail's own announcement channel: a tool call saying what
+	// it is about to do would otherwise appear as a file the agent wrote.
+	if v.Allow && (w.onlyDevices(op) || w.ownChannel(op)) {
 		return v
 	}
 	if w.shouldRecord(v) {
@@ -68,6 +80,20 @@ func (w *fileWatcher) decide(op sandbox.FileOp) sandbox.FileVerdict {
 func (w *fileWatcher) onlyDevices(op sandbox.FileOp) bool {
 	for _, target := range op.Targets() {
 		if _, ok := covers(w.devices, target); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// ownChannel reports whether the operation only touches the directory the
+// command announces its tool calls in.
+func (w *fileWatcher) ownChannel(op sandbox.FileOp) bool {
+	if w.announce == "" {
+		return false
+	}
+	for _, target := range op.Targets() {
+		if _, ok := covers([]string{w.announce}, target); !ok {
 			return false
 		}
 	}
@@ -94,6 +120,9 @@ func (w *fileWatcher) shouldRecord(v sandbox.FileVerdict) bool {
 func (w *fileWatcher) verdict(op sandbox.FileOp) sandbox.FileVerdict {
 	if op.Err != nil {
 		return sandbox.FileVerdict{Reason: "the operation could not be read"}
+	}
+	if w.ownChannel(op) {
+		return sandbox.FileVerdict{Allow: true, Reason: "GlassJail's own channel"}
 	}
 	for _, target := range op.Targets() {
 		if target == "" {

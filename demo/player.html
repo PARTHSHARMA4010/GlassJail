@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GlassJail — demo</title>
+<!--
+  The demo, as a page that plays itself.
+
+  Every terminal frame is output captured from a real run (demo/capture.sh);
+  every dashboard frame is a screenshot of a live session
+  (web/scripts/shots.mjs). Nothing here is typed by hand to look good.
+
+      open demo/player.html            the long version, about 8 minutes
+      open demo/player.html#short      the cut, about 3 minutes
+
+  Space pauses, arrows step between scenes, r restarts. The narration for
+  each scene is in demo/SCRIPT.md and appears as a caption, so the page also
+  works with the sound off.
+-->
+<style>
+  :root {
+    --bg: #0a0c10; --bg-raised: #13161c; --bg-sunken: #0d1015;
+    --line: #222832; --line-soft: #1a1f27;
+    --text: #e7eaf0; --text-dim: #99a1b0; --text-faint: #6b7382;
+    --allow: #3ddc97; --live: #4cc2ff; --warn: #f5b945; --deny: #ff6b6b;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); overflow: hidden; }
+  /* The stage is a fixed 16:9 surface scaled to the window, so a recording
+     at 1920x1080 and a laptop screen show exactly the same layout. */
+  #stage { position: absolute; top: 50%; left: 50%; width: 1920px; height: 1080px; transform-origin: center; }
+  #progress { position: absolute; top: 0; left: 0; height: 3px; background: var(--live); width: 0; transition: width .2s linear; z-index: 5; }
+  header { position: absolute; top: 44px; left: 72px; right: 72px; display: flex; align-items: center; justify-content: space-between; }
+  .brand { display: flex; align-items: center; gap: 14px; font-size: 26px; letter-spacing: .2px; }
+  .brand i { width: 16px; height: 16px; border-radius: 4px; background: var(--allow); display: inline-block; }
+  .chapter { font-size: 19px; color: var(--text-faint); letter-spacing: .14em; text-transform: uppercase; }
+  main { position: absolute; top: 118px; left: 72px; right: 72px; bottom: 178px; display: flex; flex-direction: column; justify-content: center; }
+  footer { position: absolute; left: 72px; right: 72px; bottom: 36px; min-height: 120px; display: flex; align-items: flex-end; }
+  #caption { font-size: 27px; line-height: 1.4; color: var(--text); background: rgba(13,16,21,.86); border-left: 3px solid var(--live);
+             padding: 13px 22px; border-radius: 4px; max-width: 1700px; opacity: 0; transition: opacity .25s; }
+  #caption.on { opacity: 1; }
+
+  /* Title scenes */
+  .title h1 { font-size: 92px; line-height: 1.04; letter-spacing: -1.6px; font-weight: 650; }
+  .title h1 em { font-style: normal; color: var(--allow); }
+  .title p { margin-top: 26px; font-size: 34px; color: var(--text-dim); max-width: 1300px; line-height: 1.4; }
+  .pillars { display: flex; gap: 28px; margin-top: 56px; }
+  .pillar { flex: 1; background: var(--bg-raised); border: 1px solid var(--line); border-radius: 14px; padding: 30px 32px; opacity: 0; transform: translateY(14px); transition: all .4s; }
+  .pillar.on { opacity: 1; transform: none; }
+  .pillar b { display: block; font-size: 30px; margin-bottom: 12px; }
+  .pillar span { font-size: 23px; color: var(--text-dim); line-height: 1.45; }
+  .pillar:nth-child(1) b { color: var(--allow); }
+  .pillar:nth-child(2) b { color: var(--warn); }
+  .pillar:nth-child(3) b { color: var(--live); }
+
+  /* Numbers scene */
+  .numbers { display: grid; grid-template-columns: repeat(2, 1fr); gap: 30px; margin-top: 10px; }
+  .num { background: var(--bg-raised); border: 1px solid var(--line); border-radius: 14px; padding: 30px 34px; opacity: 0; transition: opacity .4s; }
+  .num.on { opacity: 1; }
+  .num b { display: block; font-size: 58px; font-variant-numeric: tabular-nums; letter-spacing: -1px; }
+  .num span { font-size: 23px; color: var(--text-dim); }
+
+  /* Terminal */
+  .term { background: var(--bg-sunken); border: 1px solid var(--line); border-radius: 12px; padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+  .term .bar { display: flex; align-items: center; gap: 9px; padding: 14px 18px; border-bottom: 1px solid var(--line-soft); background: #0f1218; }
+  .term .bar i { width: 11px; height: 11px; border-radius: 50%; background: #2a313c; display: inline-block; }
+  .term .bar span { margin-left: 10px; font-family: var(--mono); font-size: 17px; color: var(--text-faint); }
+  .term pre { font-family: var(--mono); font-size: 23px; line-height: 1.5; padding: 22px 26px; white-space: pre-wrap; word-break: break-word; overflow: hidden; flex: 1; }
+  .term pre .cmd { color: var(--text); }
+  .term pre .cmd::before { content: "$ "; color: var(--allow); }
+  .term pre .out { color: var(--text-dim); }
+  .term pre .deny { color: var(--deny); }
+  .term pre .ok { color: var(--allow); }
+  .term pre .note { color: var(--live); }
+  .cursor { display: inline-block; width: 11px; height: 25px; background: var(--allow); vertical-align: text-bottom; animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; height: 100%; }
+
+  /* Images */
+  .shot { height: 100%; display: flex; align-items: flex-start; justify-content: center; overflow: hidden; border-radius: 12px; border: 1px solid var(--line); background: var(--bg-raised); }
+  .shot img { width: 100%; transition: transform 6s linear; }
+
+  /* The race diagram */
+  .diagram { width: 100%; }
+  .diagram text { font-family: var(--mono); fill: var(--text-dim); font-size: 21px; }
+  .diagram .lane { fill: var(--text-faint); font-size: 19px; letter-spacing: .12em; text-transform: uppercase; font-family: var(--sans); }
+  .diagram rect.box { fill: var(--bg-raised); stroke: var(--line); rx: 8; }
+  .diagram .step { opacity: 0; transition: opacity .45s; }
+  .diagram .step.on { opacity: 1; }
+  .diagram .step.dim { opacity: .22; }
+  .diagram .tag { font-family: var(--sans); font-size: 20px; letter-spacing: .14em; text-transform: uppercase; }
+  .diagram .bad rect.box { stroke: var(--deny); }
+  .diagram .bad text { fill: var(--deny); }
+  .diagram .good rect.box { stroke: var(--allow); }
+  .diagram .good text { fill: var(--allow); }
+  .diagram line { stroke: var(--line); stroke-width: 2; }
+  .diagram .arrow { stroke: var(--text-faint); stroke-width: 2; marker-end: url(#head); }
+  #hint { position: absolute; right: 72px; bottom: 44px; font-size: 17px; color: var(--text-faint); font-family: var(--mono); opacity: .5; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="progress"></div>
+  <header>
+    <div class="brand"><i></i> GlassJail</div>
+    <div class="chapter" id="chapter"></div>
+  </header>
+  <main id="main"></main>
+  <footer><div id="caption"></div></footer>
+  <div id="hint">space · ← → · r</div>
+</div>
+<script src="captured.js"></script>
+<script>
+// ── The stage scales to the window, so one layout serves a recording and a
+// laptop screen alike.
+function fit() {
+  const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+  document.getElementById("stage").style.transform = `translate(-50%, -50%) scale(${s})`;
+}
+addEventListener("resize", fit); fit();
+
+const C = window.CAPTURED || {};
+const cap = (id) => C[id] || { cmd: `(missing capture: ${id})`, out: "" };
+
+// The figures the narration quotes come out of the captures themselves: a
+// race is a race, and the numbers move from run to run.
+const figure = (id, re, fallback) => (String(cap(id).out).match(re) || [])[1] || fallback;
+const OPENS_LANDED = figure("race_before", /(\d+) of \d+ opens landed/, "some");
+
+// Lines that matter get colour: refusals red, confirmations green, the
+// supervisor's own notes blue. Everything else stays quiet.
+function classify(line) {
+  if (/deny|denied|refus|Permission denied|FAIL|cannot create|blocked|BLOCKED|http_code=000/.test(line)) return "deny";
+  if (/^ok\s|PASS|http_code=200|the build still works|allowed|✓/.test(line)) return "ok";
+  if (/^glassjail:/.test(line)) return "note";
+  return "out";
+}
+
+// ── Scenes ──────────────────────────────────────────────────────────────
+// A scene is { chapter, caption, build(el) -> [steps] }. Each step is
+// { at, run } in milliseconds from the scene's start; the scene ends at
+// `ms`. Terminal scenes get their steps generated from the capture.
+
+function terminalScene({ chapter, caption, title, captures, ms, perLine = 26, hold = 900 }) {
+  return { chapter, caption, ms, build(el) {
+    const steps = [];
+    el.innerHTML = `<div class="term" style="height:100%"><div class="bar"><i></i><i></i><i></i><span>${title || "bash"}</span></div><pre></pre></div>`;
+    const pre = el.querySelector("pre");
+    let t = 300;
+    for (const id of captures) {
+      const c = cap(id);
+      const cmdEl = document.createElement("div");
+      cmdEl.className = "cmd";
+      steps.push({ at: t, run: () => pre.appendChild(cmdEl) });
+      // Type the command out.
+      const text = c.cmd;
+      for (let i = 0; i < text.length; i++) {
+        steps.push({ at: t + 120 + i * 17, run: () => { cmdEl.textContent = text.slice(0, i + 1); } });
+      }
+      t += 120 + text.length * 17 + 420;
+      const lines = String(c.out).replace(/\s+$/, "").split("\n");
+      for (const line of lines) {
+        const row = document.createElement("div");
+        row.className = classify(line);
+        row.textContent = line || " ";
+        steps.push({ at: t, run: () => { pre.appendChild(row); pre.scrollTop = pre.scrollHeight; } });
+        t += perLine;
+      }
+      t += hold;
+    }
+    return steps;
+  }};
+}
+
+function splitScene({ chapter, caption, left, right, ms }) {
+  return { chapter, caption, ms, build(el) {
+    el.innerHTML = `<div class="split">
+      <div class="term"><div class="bar"><i></i><i></i><i></i><span>${left.title}</span></div><pre></pre></div>
+      <div class="term"><div class="bar"><i></i><i></i><i></i><span>${right.title}</span></div><pre></pre></div></div>`;
+    const panes = el.querySelectorAll("pre");
+    const steps = [];
+    [left, right].forEach((side, i) => {
+      let t = side.from || 300;
+      for (const block of side.blocks) {
+        const row = document.createElement("div");
+        row.className = block.cls || classify(block.text);
+        row.textContent = block.text;
+        steps.push({ at: t, run: () => panes[i].appendChild(row) });
+        t += block.after || 420;
+      }
+    });
+    return steps;
+  }};
+}
+
+function shotScene({ chapter, caption, src, ms, panTo = -45 }) {
+  return { chapter, caption, ms, build(el) {
+    el.innerHTML = `<div class="shot"><img src="${src}" alt=""></div>`;
+    const img = el.querySelector("img");
+    return [{ at: 700, run: () => { img.style.transform = `translateY(${panTo}%)`; } }];
+  }};
+}
+
+function titleScene({ chapter, caption, html, ms, reveal = [] }) {
+  return { chapter, caption, ms, build(el) {
+    el.innerHTML = `<div class="title">${html}</div>`;
+    return reveal.map(([at, sel]) => ({ at, run: () => el.querySelectorAll(sel).forEach((n) => n.classList.add("on")) }));
+  }};
+}
+
+// The race, drawn: the same call, decided twice.
+function raceDiagram({ chapter, caption, ms, phase = "problem" }) {
+  return { chapter, caption, ms, build(el) {
+    el.innerHTML = `
+    <svg class="diagram" viewBox="0 0 1760 560">
+      <defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+        <path d="M0,0 L10,5 L0,10 z" fill="#6b7382"/></marker></defs>
+
+      <text class="lane" x="0" y="26">the agent</text>
+      <line x1="0" y1="44" x2="1760" y2="44"/>
+      <text class="lane" x="0" y="286">glassjail</text>
+      <line x1="0" y1="304" x2="1760" y2="304"/>
+
+      <g class="step" data-s="1">
+        <rect class="box" x="0" y="70" width="430" height="92"/>
+        <text x="24" y="104">open("ok.txt")</text><text x="24" y="138">the kernel pauses it</text>
+      </g>
+      <g class="step" data-s="2">
+        <line class="arrow" x1="215" y1="170" x2="215" y2="330"/>
+        <rect class="box" x="0" y="340" width="430" height="92"/>
+        <text x="24" y="374">reads the path:</text><text x="24" y="408">"ok.txt" — allowed</text>
+      </g>
+      <g class="step bad" data-s="3">
+        <text class="tag" x="500" y="48">before</text>
+        <rect class="box" x="500" y="70" width="520" height="92"/>
+        <text x="524" y="104">another thread rewrites it</text>
+        <text x="524" y="138">".git/hooks/pre-commit"</text>
+      </g>
+      <g class="step bad" data-s="4">
+        <line class="arrow" x1="430" y1="386" x2="1090" y2="386"/>
+        <rect class="box" x="1100" y="340" width="660" height="92"/>
+        <text x="1124" y="374">the kernel runs the call — and reads</text>
+        <text x="1124" y="408">the path again: the hook is written</text>
+      </g>
+      <g class="step good" data-s="5">
+        <text class="tag" x="1100" y="48">now</text>
+        <rect class="box" x="1100" y="70" width="660" height="92"/>
+        <text x="1124" y="104">fixed: glassjail opens the path it</text>
+        <text x="1124" y="138">checked, and hands back the descriptor</text>
+        <line class="arrow" x1="1430" y1="330" x2="1430" y2="170"/>
+      </g>
+      <g class="step good" data-s="6">
+        <rect class="box" x="500" y="470" width="760" height="74"/>
+        <text x="524" y="516">the kernel never runs the call: nothing left to race</text>
+      </g>
+    </svg>`;
+    const on = (n) => el.querySelector(`[data-s="${n}"]`).classList.add("on");
+    // The old path stays on screen, dimmed: the point is the contrast.
+    const dim = (n) => el.querySelector(`[data-s="${n}"]`).classList.add("dim");
+    if (phase === "fix") {
+      on(1); on(2); on(3); on(4); dim(3); dim(4);
+      return [{ at: 600, run: () => on(5) }, { at: 7000, run: () => on(6) }];
+    }
+    return [
+      { at: 3200, run: () => on(1) }, { at: 9500, run: () => on(2) },
+      { at: 12500, run: () => on(4) }, { at: 18500, run: () => on(3) },
+    ];
+  }};
+}
+
+const problem = titleScene({
+  chapter: "the problem", ms: 7000,
+  caption: [
+      "An AI coding agent runs shell commands on your machine.",
+      "And it has exactly what you have.",
+      "Your keys. Your repository. Your network.",
+    ],
+  html: `<h1>Your coding agent runs<br>with <em>everything you have</em>.</h1>
+         <div class="pillars">
+           <div class="pillar"><b>Your keys</b><span>~/.ssh, cloud credentials, tokens in the environment</span></div>
+           <div class="pillar"><b>Your repo</b><span>including the git hook that runs on your next commit</span></div>
+           <div class="pillar"><b>Your network</b><span>any host, no record of which ones</span></div>
+         </div>`,
+  reveal: [[900, ".pillar:nth-child(1)"], [2300, ".pillar:nth-child(2)"], [3700, ".pillar:nth-child(3)"]],
+});
+
+const scenes8 = [
+  problem,
+  terminalScene({ chapter: "the problem", title: "an ordinary shell", ms: 15000,
+    caption: [
+      "It can read your SSH private key.",
+      "It can write a git hook: a file that runs the next time you commit, long after the agent has finished.",
+      "The usual answers are a container, which takes your toolchain away,",
+      "or a list of rules in a configuration file that nothing enforces at the moment it matters.",
+    ],
+    captures: ["problem_read", "problem_hook"] }),
+  titleScene({ chapter: "glassjail", ms: 11000,
+    caption: [
+      "GlassJail is one static Go binary. No root, no container, no daemon.",
+      "It gives you three things.",
+      "Walls the kernel enforces. A doorman that asks you before anything new reaches the network.",
+      "And a flight recorder of everything that happened.",
+    ],
+    html: `<h1>One static binary.<br><em>No root. No container.</em></h1>
+           <div class="pillars">
+             <div class="pillar"><b>Walls</b><span>Landlock: where it may read, write, run, and which ports it may use</span></div>
+             <div class="pillar"><b>Doorman</b><span>seccomp user-notify: anything new pauses and asks you</span></div>
+             <div class="pillar"><b>Flight recorder</b><span>every program, connection and refusal, with a reason</span></div>
+           </div>`,
+    reveal: [[600, ".pillar:nth-child(1)"], [1700, ".pillar:nth-child(2)"], [2800, ".pillar:nth-child(3)"]] }),
+  terminalScene({ chapter: "what your kernel can do", title: "glassjail doctor", ms: 16000, perLine: 95,
+    caption: [
+      "It starts by telling you what your own kernel can do.",
+      "Everything in the first list is a rule installed in the kernel before the agent starts.",
+      "The second list is what no kernel rule can express, so GlassJail decides it — and carries it out itself.",
+    ],
+    captures: ["doctor"] }),
+  terminalScene({ chapter: "the walls", title: "the walls", ms: 26000,
+    caption: [
+      "The walls are Landlock, a Linux feature any unprivileged process can use.",
+      "Allowlist only. Inherited by every child process.",
+      "And once installed it cannot be removed. Not even by the process that installed it.",
+      "So the agent can work in its project, and your SSH key simply is not there to be read.",
+      "Your tokens are not in its environment either.",
+      "And the build still works, because this is not a container.",
+      "It is your own filesystem, with most of it taken away.",
+    ],
+    captures: ["walls_secret", "walls_token", "walls_work"] }),
+  terminalScene({ chapter: "what the kernel cannot say", title: "a file that runs later", ms: 18000,
+    caption: [
+      "There is one thing Landlock cannot express.",
+      "Its rules only ever grant access, so there is no way to say: this directory, except that file.",
+      "And a git hook lives inside the project the agent has to be able to write.",
+      "So for those paths GlassJail uses the kernel\u2019s other interface: seccomp user-notification.",
+      "The kernel pauses the system call and asks a supervisor process what to do about it.",
+      "The agent gets a refusal with a reason, instead of a mysterious error.",
+    ],
+    captures: ["walls_hook"] }),
+  raceDiagram({ chapter: "the hard part", ms: 15000,
+    caption: [
+      "This is the part that took longest to get right.",
+      "When the kernel pauses a call, the path is a pointer into the agent\u2019s own memory.",
+      "The supervisor reads it, and decides.",
+      "And then, if the answer is yes, the kernel reads that memory again to carry the call out.",
+      "Another thread can change it in between.",
+      "The decision and the effect are two different events.",
+    ] }),
+  terminalScene({ chapter: "the hard part", title: "go test — the old behaviour", ms: 14000, perLine: 60,
+    caption: [
+      "So here is a test.",
+      "One thread opens a file the policy allows, while another rewrites the path to one the policy refuses. Four hundred times.",
+      `With the old behaviour, ${OPENS_LANDED} of those four hundred opens landed on the protected file.`,
+    ],
+    captures: ["race_before"] }),
+  raceDiagram({ chapter: "the hard part", phase: "fix", ms: 9000,
+    caption: [
+      "The fix is to stop handing the call back to the kernel.",
+      "GlassJail performs the operation itself: it opens the path it checked, with symbolic links refused,",
+      "and installs the descriptor into the agent in one kernel operation.",
+      "For a connection, it borrows the agent\u2019s own socket and connects that socket itself.",
+    ] }),
+  terminalScene({ chapter: "the hard part", title: "go test — now", ms: 10000, perLine: 150,
+    caption: [
+      "Now the same test passes every time \u2014 an open, a rename, a connection and a datagram, each raced four hundred times.",
+      "A refusal was always exact. An approval is exact too.",
+    ],
+    captures: ["race_after"] }),
+  terminalScene({ chapter: "the doorman", title: "one door to the network", ms: 24000,
+    caption: [
+      "The network goes through one door: a proxy on loopback that serves only the process being sandboxed.",
+      "A destination the policy allows passes through.",
+      "One it denies is refused in milliseconds, and the reason is recorded.",
+      "And a program that ignores the proxy settings cannot get out anyway \u2014 the kernel allows that one port and no other.",
+    ],
+    captures: ["net_allowed", "net_denied", "net_direct"] }),
+  shotScene({ chapter: "the doorman", src: "images/approval.png", ms: 13000, panTo: -30,
+    caption: [
+      "Anything the policy says nothing about waits for you.",
+      "In a second terminal, or in a browser, while the connection is held open.",
+      "Allow it once, for the session, or always \u2014 and always writes the rule into the policy for you.",
+    ] }),
+  terminalScene({ chapter: "the flight recorder", title: "afterwards", ms: 22000, perLine: 42,
+    caption: [
+      "Every run is recorded.",
+      "What ran, where it connected, how many bytes moved, what was refused and why.",
+    ],
+    captures: ["sessions", "report"] }),
+  shotScene({ chapter: "the flight recorder", src: "images/report.png", ms: 14000, panTo: -40,
+    caption: [
+      "One file you can send to somebody, or the same page live on loopback.",
+      "It is the same dashboard either way, built into the binary.",
+    ] }),
+  terminalScene({ chapter: "said against did", title: "intent against reality", ms: 20000, perLine: 42,
+    caption: [
+      "And the part I like most.",
+      "If the agent announces its tool calls, every recorded action is labelled with the call it happened during.",
+      "Which gives you the number that actually matters: how much happened that the agent never mentioned.",
+      "Three calls announced. Six actions during none of them.",
+      "An announcement is a claim, never a permission.",
+      "A call that says it is reading a file is refused from writing to a git hook exactly as it would be in silence.",
+    ],
+    captures: ["intent_report"] }),
+  titleScene({ chapter: "how it is built", ms: 16000,
+    caption: [
+      "Eleven thousand lines of Go, and no third-party dependencies at all.",
+      "The Landlock rules, the BPF filter, the egress proxy and the dashboard server are written against the kernel and the standard library directly.",
+      "Seven thousand lines of tests that drive the real kernel interfaces, on two architectures.",
+      "And browser tests for the dashboard.",
+      "Every decision, including the ones that turned out to be wrong, is written down in the repository.",
+    ],
+    html: `<h1>Written against <em>the kernel</em>,<br>not around it.</h1>
+           <div class="numbers">
+             <div class="num"><b>0</b><span>third-party dependencies — Landlock, the BPF filter, the proxy, all by hand</span></div>
+             <div class="num"><b>10,900 + 7,300</b><span>lines of Go, and of tests that drive the real kernel interfaces</span></div>
+             <div class="num"><b>2 architectures</b><span>amd64 and arm64, kernel tests in CI, plus browser tests</span></div>
+             <div class="num"><b>65 decisions</b><span>recorded in the repository, including the wrong ones</span></div>
+           </div>`,
+    reveal: [[500, ".num:nth-child(1)"], [1500, ".num:nth-child(2)"], [2500, ".num:nth-child(3)"], [3500, ".num:nth-child(4)"]] }),
+  titleScene({ chapter: "glassjail", ms: 9000,
+    caption: [
+      "GlassJail.",
+      "The code, the decisions, and the scripts behind every claim in this video are all on GitHub.",
+    ],
+    html: `<h1>GlassJail</h1><p style="font-family:var(--mono);font-size:30px;color:var(--live)">github.com/PARTHSHARMA4010/GlassJail</p>
+           <p>See and control everything your AI coding agent does.</p>` }),
+];
+
+const scenes3 = [
+  problem,
+  terminalScene({ chapter: "the problem", title: "an ordinary shell", ms: 11000,
+    caption: [
+      "An AI coding agent runs shell commands with everything you have.",
+      "It can read your SSH key.",
+      "It can write a git hook \u2014 a file that runs the next time you commit, long after the agent has gone.",
+      "And it can reach any host on the internet.",
+    ],
+    captures: ["problem_read", "problem_hook"] }),
+  terminalScene({ chapter: "the walls", title: "glassjail run", ms: 17000,
+    caption: [
+      "GlassJail is one static Go binary that puts kernel-enforced walls around it.",
+      "The agent works in its project; your key is not there to be read.",
+      "And the build still works \u2014 this is not a container.",
+    ],
+    captures: ["walls_secret", "walls_work"] }),
+  terminalScene({ chapter: "what the kernel cannot say", title: "a file that runs later", ms: 13000,
+    caption: [
+      "A git hook lives inside the project the agent must be able to write,",
+      "and the kernel cannot say: this directory, except that file.",
+      "So GlassJail inspects that call itself, and refuses it with a reason.",
+    ],
+    captures: ["walls_hook"] }),
+  terminalScene({ chapter: "the hard part", title: "the race", ms: 12000, perLine: 60,
+    caption: [
+      "The path it checks lives in the agent\u2019s memory, and the kernel reads that memory again to run the call.",
+      `${OPENS_LANDED} of four hundred opens used to land on the protected file.`,
+    ],
+    captures: ["race_before"] }),
+  terminalScene({ chapter: "the hard part", title: "now", ms: 12000, perLine: 150,
+    caption: [
+      "So GlassJail stopped handing the call back. It performs the operation itself, on the path it checked.",
+      "Now none of them do.",
+    ],
+    captures: ["race_after"] }),
+  shotScene({ chapter: "the doorman", src: "images/approval.png", ms: 11000, panTo: -30,
+    caption: [
+      "The network goes through one door: a proxy on loopback that serves only the sandboxed process.",
+      "Known destinations pass. Denied ones are refused with a reason.",
+      "And anything new waits for you \u2014 in a terminal, or in a browser, while the connection is held open.",
+    ] }),
+  terminalScene({ chapter: "said against did", title: "intent against reality", ms: 15000, perLine: 42,
+    caption: [
+      "Every run is recorded.",
+      "And if the agent announces its tool calls, you get the number that matters:",
+      "three calls announced, six actions during none of them.",
+    ],
+    captures: ["intent_report"] }),
+  titleScene({ chapter: "glassjail", ms: 10000,
+    caption: [
+      "Eleven thousand lines of Go, with no third-party dependencies at all.",
+      "Seven thousand lines of tests that drive the real kernel interfaces, on two architectures.",
+      "It is all on GitHub \u2014 including the scripts behind every claim in this video.",
+    ],
+    html: `<h1>GlassJail</h1><p style="font-family:var(--mono);font-size:30px;color:var(--live)">github.com/PARTHSHARMA4010/GlassJail</p>
+           <p>Kernel-enforced walls, live approvals, and a flight recorder for AI coding agents.</p>` }),
+];
+
+// ── The engine ──────────────────────────────────────────────────────────
+// A scene lasts as long as the slowest of three things: its own animation,
+// the time the narration takes to read, and whatever the scene asked for.
+// Reading is counted at a shade over two words a second, which is an
+// unhurried speaking pace, plus a breath at the end.
+const WORDS_PER_SECOND = 2.3;
+function readingTime(text) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean).length;
+  return words ? (words / WORDS_PER_SECOND) * 1000 + 900 : 0;
+}
+// A scene's narration: one line at a time, subtitle style, straight out of
+// demo/SCRIPT.md so the two cannot drift apart.
+const linesOf = (scene) => [].concat(scene.caption || []);
+const narrationTime = (scene) => linesOf(scene).reduce((n, line) => n + readingTime(line), 300);
+
+const scenes = location.hash === "#short" ? scenes3 : scenes8;
+// An estimate for the opening screen; the real length is known scene by
+// scene, once each one's animation has been laid out.
+const total = scenes.reduce((n, s) => n + Math.max(s.ms || 0, narrationTime(s)), 0);
+const main = document.getElementById("main");
+const chapter = document.getElementById("chapter");
+const caption = document.getElementById("caption");
+const progress = document.getElementById("progress");
+
+let index = -1, timers = [], started = 0, elapsedBefore = 0, paused = false, current = 0;
+
+function clear() { timers.forEach(clearTimeout); timers = []; }
+
+function play(i) {
+  clear();
+  index = i;
+  if (i >= scenes.length) {
+    caption.textContent = "";
+    window.DEMO_DONE = true;
+    progress.style.width = "100%";
+    return;
+  }
+  elapsedBefore = scenes.slice(0, i).reduce((n, s) => n + Math.max(s.ms || 0, narrationTime(s)), 0);
+  const scene = scenes[i];
+  chapter.textContent = scene.chapter || "";
+  caption.classList.remove("on");
+  caption.textContent = "";
+  main.innerHTML = "";
+  const el = document.createElement("div");
+  el.style.height = "100%";
+  main.appendChild(el);
+  const steps = scene.build(el) || [];
+  const animation = steps.reduce((n, s) => Math.max(n, s.at), 0) + 1200;
+  const lines = linesOf(scene);
+  let at = 300;
+  for (const line of lines) {
+    const show = at;
+    timers.push(setTimeout(() => { caption.textContent = line; caption.classList.add("on"); }, show));
+    at += readingTime(line);
+  }
+  current = Math.max(scene.ms || 0, at, animation);
+  started = performance.now();
+  for (const step of steps) timers.push(setTimeout(step.run, step.at));
+  timers.push(setTimeout(() => play(i + 1), current));
+  tick();
+}
+
+function tick() {
+  if (!paused && index >= 0 && index < scenes.length) {
+    const at = elapsedBefore + Math.min(performance.now() - started, current);
+    progress.style.width = `${(at / total) * 100}%`;
+  }
+  requestAnimationFrame(tick);
+}
+
+// The narration schedule, without playing anything: every scene is built
+// into a detached element to measure its animation, which is what decides a
+// scene's length alongside the reading time. demo/narrate.sh uses this so
+// the spoken track lines up with the video frame for frame.
+window.schedule = function () {
+  const out = [];
+  let at = 0;
+  scenes.forEach((scene, i) => {
+    const el = document.createElement("div");
+    const steps = scene.build(el) || [];
+    const animation = steps.reduce((n, s) => Math.max(n, s.at), 0) + 1200;
+    const lines = [];
+    let t = 300;
+    for (const text of linesOf(scene)) {
+      lines.push({ text, at: Math.round(at + t) });
+      t += readingTime(text);
+    }
+    const ms = Math.max(scene.ms || 0, t, animation);
+    out.push({ scene: i + 1, chapter: scene.chapter || "", start: Math.round(at), ms: Math.round(ms), lines });
+    at += ms;
+  });
+  return { total: Math.round(at), scenes: out };
+};
+
+addEventListener("keydown", (e) => {
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (index < 0) { play(0); return; }            // not started yet
+    if (paused) { play(index); paused = false; }   // resume by replaying the scene
+    else { clear(); paused = true; }
+    return;
+  }
+  if (e.key === "ArrowRight") { paused = false; play(Math.min(Math.max(index, 0) + 1, scenes.length)); }
+  if (e.key === "ArrowLeft") { paused = false; play(Math.max(index - 1, 0)); }
+  if (e.key === "r") { paused = false; window.DEMO_DONE = false; play(0); }
+  if (e.key === "h") document.getElementById("hint").style.display = "none";
+});
+
+// A recorder passes ?start=1 and watches window.DEMO_DONE.
+if (new URLSearchParams(location.search).has("start")) {
+  play(0);
+} else {
+  chapter.textContent = "press space to start";
+  main.innerHTML = `<div class="title"><h1>GlassJail</h1><p>Press <b>space</b> to play ·
+    put <b>#short</b> in the address for the three-minute cut · this one runs ${(total / 1000 / 60).toFixed(1)} min</p></div>`;
+}
+</script>
+</body>
+</html>

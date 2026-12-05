@@ -4,7 +4,7 @@
 
 GlassJail runs AI coding agents inside a kernel-enforced sandbox on Linux. Your secrets stay out of reach, new network destinations pause for your approval, and every command, connection, and byte count is recorded in a timeline you can inspect afterwards.
 
-**[Walkthrough](docs/WALKTHROUGH.md)** · [Policy reference](docs/POLICY.md) · [Commands](docs/CLI.md) · [Running agents](docs/AGENTS.md) · [Design](docs/PLAN.md) · [Status and decisions](docs/IMPLEMENTATION.md)
+**[Demo video](demo/)** · [Walkthrough](docs/WALKTHROUGH.md) · [Policy reference](docs/POLICY.md) · [Commands](docs/CLI.md) · [Running agents](docs/AGENTS.md) · [Design](docs/PLAN.md) · [Status and decisions](docs/IMPLEMENTATION.md)
 
 ![A GlassJail session report: blocked and allowed destinations, programs, process tree, and timeline](docs/images/report.png)
 
@@ -34,7 +34,7 @@ glassjail: session 20261204-214250-20fd recorded (2 events): glassjail report 20
 
 A git hook fires on your next commit; `.envrc` runs when you enter the directory. The kernel's walls cannot express "this directory, except that file", so GlassJail inspects the calls that change a file — and only those that mean to write, which costs a few per cent on a full rebuild and nothing when nothing is protected.
 
-When it allows one, **it performs the call itself** and hands back the result. That is what makes the answer hold: if the kernel ran the call, it would resolve the path a second time, out of memory the program can rewrite in the meantime. In a test that rewrites the path from a second thread while opening in a loop, 26 of 400 opens used to land on the protected file. Now none do.
+When it allows one, **it performs the call itself** and hands back the result. That is what makes the answer hold: if the kernel ran the call, it would resolve the path a second time, out of memory the program can rewrite in the meantime. A test rewrites the path from a second thread while opening in a loop: with the old behaviour, 8 of 400 opens landed on the protected file. The figure moves from run to run, as a race does; it is now always zero.
 
 - **The walls** limit where the command may read, write, and run programs, and which network destinations it may reach.
 - **The policy** is a [JSON file](docs/POLICY.md) in your project. It is only used once you have approved its exact content, so the command can't loosen its own walls.
@@ -178,7 +178,7 @@ About 10,900 lines of Go and 7,300 of tests, which exercise the real kernel inte
 Worth knowing before you rely on it:
 
 - **The walls are the boundary.** Landlock enforces where a command may read, write, and run programs, and which ports it may use. That holds even if GlassJail has a bug.
-- **What the walls cannot express, GlassJail enforces by doing the work itself.** A protected path inside the project, a per-destination network rule, an answer you gave to a prompt: for these, GlassJail intercepts the call, decides, and then performs it with the arguments it checked — opening the file and handing back the descriptor, connecting the program's own socket, sending the datagram. The kernel never runs the call, so a refusal and an approval are both exact; there is no second resolution for a program to race. A few calls cannot be done that way and are refused instead (below).
+- **What the walls cannot express, GlassJail enforces by doing the work itself.** A protected path inside the project, a per-destination network rule, an answer you gave to a prompt: for these, GlassJail intercepts the call, decides, and then performs it with the arguments it checked — opening the file and handing back the descriptor, connecting the program's own socket, sending the datagram. The kernel never runs the call, so a refusal and an approval are both exact; there is no second resolution for a program to race. Four tests measure that, one per channel. A few calls cannot be done that way and are refused instead (below).
 - **It cannot read inside an allowed connection.** The proxy tunnels HTTPS without decrypting it, so it records which host was reached and how many bytes moved, never the content. Exfiltration to a destination you allowed is not prevented.
 - **Some calls are refused rather than performed.** `io_uring` and `openat2` fail with `ENOSYS` while GlassJail is watching — the first does file and network work the filter never sees, the second keeps its flags in memory the program can rewrite. Both have callers that fall back to calls GlassJail can judge. A datagram carrying a descriptor, or a multi-message send, is refused where the policy restricts its destination. A program that insists on any of these does not work inside the walls.
 - **It does not run inside another GlassJail session**, and v1 is Linux only.

@@ -314,7 +314,11 @@ func runCmd(args []string) int {
 		// Watch the calls that change a file, but only when the policy
 		// protects something: otherwise there is nothing to add, and
 		// intercepting them would cost for no reason.
-		if files := newFileWatcher(setup.resolved, emit); files.watching() {
+		announceDir := ""
+		if announcements != nil {
+			announceDir = announcements.Dir()
+		}
+		if files := newFileWatcher(setup.resolved, announceDir, emit); files.watching() {
 			opts.OnFile = files.decide
 		}
 	}

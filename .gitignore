@@ -23,3 +23,8 @@ node_modules/
 # Browser-test output
 web/test-results/
 web/playwright-report/
+
+# Demo output that is regenerated rather than kept: the per-scene stills,
+# and the narration audio, which demo/narrate.sh builds from the script.
+demo/frames/
+demo/audio/
