@@ -163,7 +163,7 @@ Then check your kernel supports what GlassJail needs:
 glassjail doctor
 ```
 
-Requires Linux with Landlock (kernel 5.13 or newer) and seccomp user-notification. `glassjail doctor` lists which protections your kernel enforces and which GlassJail decides by watching system calls — it is the answer to "will this work on my machine". Development runs on Linux 7.0 with Landlock ABI 8; CI runs on GitHub's `ubuntu-24.04` images, amd64 and arm64.
+Requires Linux with Landlock (kernel 5.13 or newer) and seccomp user-notification. `glassjail doctor` lists which protections your kernel enforces and which decisions GlassJail makes and carries out itself — it is the answer to "will this work on my machine". Development runs on Linux 7.0 with Landlock ABI 8; CI runs on GitHub's `ubuntu-24.04` images, amd64 and arm64.
 
 The dashboard is built into the repository, so building needs only Go. On macOS, development happens in a small Linux VM — see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 

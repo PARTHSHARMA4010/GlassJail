@@ -15,7 +15,7 @@ glassjail run -- claude
 | Pillar | What it does | Built with |
 |---|---|---|
 | Walls | The agent can only touch the folders, programs, and network ports the policy grants | Linux Landlock (unprivileged, kernel-enforced) |
-| Doorman | A network destination the policy does not cover pauses and asks: allow once / session / always / deny. A write to a protected path is refused outright rather than asked about, and a program that runs is recorded, not gated | seccomp user-notify + a local egress proxy |
+| Doorman | A network destination the policy does not cover pauses and asks: allow once / session / always / deny. A write to a protected path is refused outright rather than asked about, and a program that runs is recorded, not gated. Whatever is allowed, the supervisor carries out itself (M9) | seccomp user-notify + a local egress proxy |
 | Flight recorder | Every command, file change, and connection is logged, viewable live, and exportable as a session report | Append-only event log + terminal control room + web dashboard |
 | Intent vs reality | Links each OS-level event to the agent tool call that caused it | Agent hook adapters |
 
@@ -85,13 +85,20 @@ Detailed tasks, current status, and decisions: [IMPLEMENTATION.md](IMPLEMENTATIO
 | M5 | Control room | Web dashboard: live feed, timeline, process tree, approvals, HTML report |
 | M6 | Hardening | Robustness work, policy-parser fuzzing, benchmarks, security review |
 | M7 | Intent vs reality | Agent hook adapters, event-to-tool-call attribution, `policy suggest` |
-| M8 | v1.0 | Docs, walkthrough, license, signed releases |
+| M8 | v1.0 | Docs, walkthrough, licence, releases |
+| M9 | Enforcement | The supervisor performs the calls it allows, so an approval is as exact as a refusal; browser tests for the dashboard |
 
-All eight are built. Two things were decided differently along the way, for
-reasons recorded in the runbook: the policy format is JSON rather than YAML
-(no dependency, and strict decoding so a typo cannot weaken a policy), and
-the recorder is an append-only event log rather than a database (it survives
-a crash, and the reports group events anyway).
+All nine are built. M9 was not in the original plan: the design had always
+said that a decision made by watching a system call could not be a
+boundary, because the kernel reads the arguments again out of memory the
+process can rewrite — and the honest thing turned out to be to stop handing
+those calls back to the kernel at all.
+
+Two other things were decided differently along the way, for reasons
+recorded in the runbook: the policy format is JSON rather than YAML (no
+dependency, and strict decoding so a typo cannot weaken a policy), and the
+recorder is an append-only event log rather than a database (it survives a
+crash, and the reports group events anyway).
 
 ## 7. Testing
 
