@@ -1,101 +1,65 @@
 # The demo
 
-A video that explains the problem, the design, and then shows the thing
-working — assembled from material the project produces itself. Nothing in it
-is mocked up: every terminal frame is output captured from a real run, and
-every dashboard frame is a screenshot of a live session.
+A narrated walkthrough of GlassJail: the problem, the idea, how it works,
+and the real thing working.
 
 | | |
 |---|---|
-| **Watch it** | [`video/glassjail-long.webm`](video/glassjail-long.webm) (7:21) · [`video/glassjail-short.webm`](video/glassjail-short.webm) (2¾ min, for a feed) |
-| **Play it live** | open [`player.html`](player.html) and press space · `player.html#short` for the cut |
-| **The words** | [SCRIPT.md](SCRIPT.md) — the narration, scene by scene |
-| **The voice** | `demo/audio/glassjail-long.aiff`, built by [narrate.sh](narrate.sh) and aligned to the video |
+| **Watch it** | `video/glassjail-long.mp4` (the full walkthrough) · `video/glassjail-short.mp4` (the short cut) |
+| **Read it** | [SCRIPT.md](SCRIPT.md), every line with the moment it is spoken |
+| **Captions** | `video/glassjail-long.srt`, `video/glassjail-short.srt`, for any site that takes subtitles |
 
-The videos are **silent, with the narration burned in as captions**, which is
-how most people watch in a feed. To add the voice, see below.
+Nothing in it is mocked up. The terminal frames are output captured from
+real runs, and the dashboard scenes are the real dashboard: a live session
+waits for an answer, the video answers it, and then walks through a finished
+agent session with a ring around whatever is being talked about.
 
-They are recorded at 1920×1080 and encoded as VP9, which is what a browser
-and LinkedIn both accept. If you need MP4 instead, any converter will do it —
-the frames are static text, so nothing is lost.
+## How it is made
 
-## Adding the narration
+The voice comes first and the picture follows it.
 
-```bash
-bash demo/narrate.sh            # or: bash demo/narrate.sh Daniel
-```
+1. **[story.mjs](story.mjs)** is the whole thing in one place: every scene,
+   every line of narration, and what happens on screen as each line starts.
+2. **[voice/speak.mjs](voice/speak.mjs)** speaks every line with
+   [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), a neural voice model
+   that runs on this machine, measures each one, and from those lengths
+   writes the timeline (`timeline.json`), one narration track per version,
+   the script and the subtitles. Nothing is sent anywhere; the model is
+   downloaded once.
+3. **[capture.sh](capture.sh)** runs the commands the terminal scenes show
+   and keeps their real output in `captured.js` — including the race test
+   with its fix temporarily removed, so the "before" figure is a real
+   failure. It restores the file afterwards.
+4. **[../web/scripts/film.mjs](../web/scripts/film.mjs)** stages two real
+   sessions, opens the real `glassjail ui` dashboard in a browser, and plays
+   [show/](show/) over it to the timeline while recording.
+5. **[assemble.sh](assemble.sh)** finds the white sync frame the film starts
+   on, cuts there so picture and voice both begin at zero, levels the voice,
+   and encodes the MP4.
 
-That writes one audio file per version into `demo/audio/`, with silences
-placed so each line is spoken exactly when its caption appears. The timings
-come from `demo/narration.json`, which the player exports itself, so the
-track and the picture cannot drift.
+Because every visual change is scheduled from the measured audio, the
+captions land on the words: measured on the finished file, each caption
+changes within a frame or two of its line.
 
-Each line is anchored to its own caption rather than to the line before it,
-so a sentence that runs long borrows from the pause after it instead of
-pushing everything later off cue. The script speaks every line once to
-measure it before building the track, because assuming a speaking rate put
-the end of the long version 44 seconds adrift.
+## Rebuilding it
 
-Then put the two together — there is no ffmpeg here that can mux audio, so
-this part is three clicks:
-
-1. Open iMovie, drag in `glassjail-long.webm`, then drag
-   `glassjail-long.aiff` onto the timeline underneath it.
-2. Both start at 0:00; leave them there.
-3. Share → File, 1080p.
-
-QuickTime Player can do the same thing (Edit → Add Clip to End, then
-mute the video track), and so can any editor.
-
-The voice is macOS's own speech synthesiser, which sounds like one.
-`demo/audio/samples/` has the same two sentences in the four usable voices —
-Samantha (US), Daniel (British), Aman and Tara (Indian English) — so you can
-pick, or record the script yourself, which is better if the video is about
-your own work.
-
-## Rebuilding any of it
-
-Each piece regenerates from the project, in this order. All of it needs
-Linux, because the sandbox does; `make vm-shell` gets you there.
+Steps 3 and 4 need Linux, because the sandbox does (`make vm-shell`);
+the rest runs on the Mac.
 
 ```bash
-bash demo/capture.sh                    # terminal output  -> demo/captured.js
-cd web && node scripts/shots.mjs        # dashboard shots  -> demo/images/
-cd web && node scripts/narration.mjs    # timings          -> demo/narration.json
-cd web && node scripts/record.mjs long  # the video        -> demo/video/
-cd web && node scripts/record.mjs short
-cd web && node scripts/frames.mjs       # one still per scene -> demo/frames/
+cd demo/voice && npm install && node speak.mjs     # voice, timeline, script, subtitles
+bash demo/capture.sh                               # in Linux: the terminal output
+cd web && node scripts/film.mjs long               # in Linux: the recording
+cd web && node scripts/film.mjs short
+bash demo/assemble.sh long                         # the finished videos
+bash demo/assemble.sh short
 ```
 
-`capture.sh` runs the real commands, including the race test with its fix
-temporarily removed, so the "before" numbers in the video are a real failure
-and not a story about one. It restores the file afterwards.
+To change what is said, edit `story.mjs` and run the steps again; only the
+lines that changed are spoken again. To change the voice, pass a Kokoro
+voice name to `speak.mjs` — `af_heart` is the default; `af_bella`,
+`am_michael`, `bf_emma` and `bm_george` are the others worth hearing.
 
 Two details in the captured output are normalised for the screen: the home
-directory is written as `/home/dev`, and the project as `/home/dev/project`,
-rather than whichever directory and user produced the recording.
-
-## What is in the long version
-
-| | Scene | What it shows |
-|---|---|---|
-| 0:00 | The problem | An ordinary shell: what the agent inherits |
-| 0:13 | The problem | It reads an SSH key, and writes a git hook |
-| 0:41 | GlassJail | One binary: walls, doorman, flight recorder |
-| 1:03 | Your kernel | `glassjail doctor` — what the kernel enforces, and what GlassJail enforces itself |
-| 1:26 | The walls | A secret out of reach, a token scrubbed, the build still working |
-| 2:09 | What the kernel cannot say | The git hook refused, with a reason |
-| 2:50 | The hard part | Why a decision read from another process's memory is not a boundary |
-| 3:24 | The hard part | The race test failing with the old behaviour |
-| 3:45 | The hard part | The fix: the supervisor performs the call itself |
-| 4:12 | The hard part | All four races, passing |
-| 4:28 | The doorman | Allowed, denied, and a program trying to skip the proxy |
-| 4:57 | The doorman | The live dashboard, with a question waiting |
-| 5:18 | The flight recorder | `sessions` and `report`: what ran, where it went, what was refused |
-| 5:40 | The flight recorder | The same page as one shareable file |
-| 5:54 | Said against did | Three calls announced, six actions during none of them |
-| 6:35 | How it is built | No dependencies, the tests, the recorded decisions |
-| 7:11 | GlassJail | Where to find it |
-
-The short cut keeps the problem, the hook refusal, the race, the approval,
-the intent comparison and the numbers.
+directory reads `/home/dev`, and the project `/home/dev/project`, rather
+than whichever user and directory produced the recording.

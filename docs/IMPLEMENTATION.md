@@ -607,3 +607,16 @@ three that restore the repository's own GitHub login.
   and a kernel newer than this code knows about makes a test fail rather
   than passing unnoticed (D64). Five tracked issues closed: I6, I12, I13,
   I16, and the enforcement half of I3.
+- **2026-12-07 (demo, rebuilt):** the first demo video was a slideshow
+  *about* the product, with a 20-year-old synthetic voice laid over it
+  afterwards; set beside a walkthrough of another project it did not hold
+  up, and it was rebuilt from scratch. The new one is made voice-first:
+  `demo/story.mjs` holds every scene, line and cue; Kokoro, a neural voice
+  model that runs locally, speaks and measures each line; the timeline comes
+  out of those measurements; and the picture plays to it over the **real
+  dashboard** — a live session waiting for an answer that the video gives,
+  then a finished agent session walked through with a ring around whatever
+  is being spoken about and the rest blurred. Captions measure within a
+  frame or two of their words. The script and `.srt` subtitles are generated
+  from the same source, so none of the three can drift from the others.
+

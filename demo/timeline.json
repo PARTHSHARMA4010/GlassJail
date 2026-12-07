@@ -1,0 +1,1594 @@
+{
+  "voice": "af_heart",
+  "rate": 24000,
+  "values": {
+    "OPENS": "32",
+    "GO": "11,000",
+    "TESTS": "7,400"
+  },
+  "versions": {
+    "long": {
+      "total": 407.329,
+      "scenes": [
+        {
+          "id": "intro",
+          "kind": "slide",
+          "chapter": "Welcome",
+          "kicker": "Demo walkthrough",
+          "layout": "title",
+          "title": "GlassJail",
+          "sub": "See and control everything your AI coding agent does.",
+          "foot": "Parth Sharma · github.com/PARTHSHARMA4010/GlassJail",
+          "number": 0,
+          "start": 0.4,
+          "end": 9.159,
+          "lines": [
+            {
+              "text": "Welcome. This video walks you through GlassJail from start to finish: the problem, how it works, and a live demo.",
+              "start": 1.4,
+              "dur": 6.759,
+              "cues": []
+            }
+          ]
+        },
+        {
+          "id": "problem",
+          "kind": "slide",
+          "chapter": "The problem",
+          "kicker": "The problem",
+          "layout": "grid",
+          "title": "Your coding agent runs with everything you have",
+          "cards": [
+            {
+              "title": "Your keys",
+              "body": "SSH keys, cloud credentials, and tokens in your environment."
+            },
+            {
+              "title": "Your repository",
+              "body": "Including a git hook, which runs the next time you commit."
+            },
+            {
+              "title": "Your network",
+              "body": "Any address on the internet, with no record of which."
+            }
+          ],
+          "number": 1,
+          "start": 9.159,
+          "end": 35.926,
+          "lines": [
+            {
+              "text": "AI coding agents now run commands on your machine all day. They install packages, run tests, and edit your files.",
+              "start": 10.159,
+              "dur": 7.776,
+              "cues": []
+            },
+            {
+              "text": "To do that, they run as you. Whatever you can read, they can read.",
+              "start": 18.435,
+              "dur": 3.735,
+              "cues": [
+                {
+                  "t": 18.435,
+                  "card": 0
+                }
+              ]
+            },
+            {
+              "text": "Whatever you can change, they can change, including files that run later, like a git hook that runs on your next commit.",
+              "start": 22.67,
+              "dur": 7.255,
+              "cues": [
+                {
+                  "t": 22.67,
+                  "card": 1
+                }
+              ]
+            },
+            {
+              "text": "And they can reach any address on the internet, with no record of where they went.",
+              "start": 30.425,
+              "dur": 4.501,
+              "cues": [
+                {
+                  "t": 30.425,
+                  "card": 2
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "today",
+          "kind": "term",
+          "chapter": "What happens today",
+          "title": "an ordinary terminal",
+          "number": 2,
+          "start": 35.926,
+          "end": 56.901,
+          "lines": [
+            {
+              "text": "Here is an ordinary terminal, which is exactly what an agent gets.",
+              "start": 36.926,
+              "dur": 4.241,
+              "cues": [
+                {
+                  "t": 36.926,
+                  "type": "problem_read"
+                }
+              ]
+            },
+            {
+              "text": "It can read your private SSH key.",
+              "start": 41.668,
+              "dur": 2.101,
+              "cues": [
+                {
+                  "t": 41.668,
+                  "mark": "PRIVATE KEY"
+                }
+              ]
+            },
+            {
+              "text": "And it can write a git hook.",
+              "start": 44.268,
+              "dur": 1.473,
+              "cues": [
+                {
+                  "t": 44.268,
+                  "type": "problem_hook"
+                }
+              ]
+            },
+            {
+              "text": "Nothing stops it, and nothing records that it happened.",
+              "start": 46.241,
+              "dur": 2.995,
+              "cues": [
+                {
+                  "t": 46.241,
+                  "mark": "^written"
+                }
+              ]
+            },
+            {
+              "text": "Today the choice is a container, which takes your tools away, or a list of rules that nothing enforces.",
+              "start": 49.737,
+              "dur": 6.164,
+              "cues": [
+                {
+                  "t": 49.737,
+                  "unmark": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "idea",
+          "kind": "slide",
+          "chapter": "The idea",
+          "kicker": "The idea",
+          "layout": "list",
+          "title": "Walls, a doorman, and a flight recorder",
+          "cards": [
+            {
+              "title": "1 · Walls",
+              "body": "The Linux kernel limits where the agent can read, write and run programs."
+            },
+            {
+              "title": "2 · Ask",
+              "body": "A network address it has never used waits for your answer."
+            },
+            {
+              "title": "3 · Record",
+              "body": "Every program, connection and file change, with the reason for each decision."
+            },
+            {
+              "title": "4 · Compare",
+              "body": "What the agent said it was doing, next to what it actually did."
+            }
+          ],
+          "number": 3,
+          "start": 56.901,
+          "end": 91.23,
+          "lines": [
+            {
+              "text": "GlassJail is one small program that runs your agent for you. No root access, no container, nothing running in the background.",
+              "start": 57.901,
+              "dur": 8.074,
+              "cues": []
+            },
+            {
+              "text": "One: walls. The Linux kernel itself limits where the agent can read, write, and run programs.",
+              "start": 66.475,
+              "dur": 6.187,
+              "cues": [
+                {
+                  "t": 66.475,
+                  "card": 0
+                }
+              ]
+            },
+            {
+              "text": "Two: it asks. A network address the agent has never used waits until you say yes.",
+              "start": 73.161,
+              "dur": 5.49,
+              "cues": [
+                {
+                  "t": 73.161,
+                  "card": 1
+                }
+              ]
+            },
+            {
+              "text": "Three: it records every program, connection and file change, with the reason for each decision.",
+              "start": 79.152,
+              "dur": 5.886,
+              "cues": [
+                {
+                  "t": 79.152,
+                  "card": 2
+                }
+              ]
+            },
+            {
+              "text": "And four: it compares what the agent said it was doing with what actually happened.",
+              "start": 85.538,
+              "dur": 4.692,
+              "cues": [
+                {
+                  "t": 85.538,
+                  "card": 3
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "kernel",
+          "kind": "term",
+          "chapter": "Your kernel",
+          "title": "glassjail doctor",
+          "number": 4,
+          "start": 91.23,
+          "end": 108.924,
+          "lines": [
+            {
+              "text": "It starts by checking what your kernel can do.",
+              "start": 92.23,
+              "dur": 2.303,
+              "cues": [
+                {
+                  "t": 92.23,
+                  "type": "doctor"
+                }
+              ]
+            },
+            {
+              "text": "These protections are enforced by the kernel itself, so they hold even if GlassJail has a bug.",
+              "start": 95.032,
+              "dur": 5.855,
+              "cues": [
+                {
+                  "t": 95.032,
+                  "mark": "Enforced by the kernel|✓"
+                }
+              ]
+            },
+            {
+              "text": "These are decisions no kernel rule can express. GlassJail makes them, and then carries them out itself.",
+              "start": 101.387,
+              "dur": 6.537,
+              "cues": [
+                {
+                  "t": 101.387,
+                  "mark": "Enforced by GlassJail|·|The kernel never|Calls that cannot"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "walls",
+          "kind": "term",
+          "chapter": "The walls",
+          "title": "glassjail run",
+          "number": 5,
+          "start": 108.924,
+          "end": 131.728,
+          "lines": [
+            {
+              "text": "Now the same agent, inside GlassJail. First, the private key.",
+              "start": 109.924,
+              "dur": 4.188,
+              "cues": [
+                {
+                  "t": 109.924,
+                  "type": "walls_secret"
+                }
+              ]
+            },
+            {
+              "text": "Permission denied. The key is not inside the walls, so it cannot be read.",
+              "start": 114.612,
+              "dur": 4.408,
+              "cues": [
+                {
+                  "t": 114.612,
+                  "mark": "Permission denied"
+                }
+              ]
+            },
+            {
+              "text": "Secrets in your environment don't reach it either.",
+              "start": 119.52,
+              "dur": 2.655,
+              "cues": [
+                {
+                  "t": 119.52,
+                  "unmark": true
+                },
+                {
+                  "t": 119.52,
+                  "type": "walls_token"
+                }
+              ]
+            },
+            {
+              "text": "Zero matches for the token.",
+              "start": 122.674,
+              "dur": 1.728,
+              "cues": [
+                {
+                  "t": 122.674,
+                  "mark": "^0$"
+                }
+              ]
+            },
+            {
+              "text": "And the build still works, because this is your own machine with most of it taken away, not a container.",
+              "start": 124.903,
+              "dur": 5.826,
+              "cues": [
+                {
+                  "t": 124.903,
+                  "unmark": true
+                },
+                {
+                  "t": 124.903,
+                  "type": "walls_work"
+                },
+                {
+                  "t": 124.903,
+                  "mark": "the build still works"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "gap",
+          "kind": "slide",
+          "chapter": "Files that run later",
+          "kicker": "Files that run later",
+          "layout": "list",
+          "title": "The kernel can only say yes",
+          "cards": [
+            {
+              "title": "Rules only grant access",
+              "body": "There is no way to say: this folder, except that one file."
+            },
+            {
+              "title": "A git hook lives in the project",
+              "body": "And the agent must be able to edit the project."
+            },
+            {
+              "title": "So GlassJail is asked first",
+              "body": "For those paths, the kernel pauses the call and asks GlassJail."
+            }
+          ],
+          "number": 6,
+          "start": 131.728,
+          "end": 154.548,
+          "lines": [
+            {
+              "text": "There is one gap. The kernel's rules only ever grant access. They cannot say: this folder, except that one file.",
+              "start": 132.728,
+              "dur": 7.209,
+              "cues": [
+                {
+                  "t": 132.728,
+                  "card": 0
+                }
+              ]
+            },
+            {
+              "text": "And a git hook lives inside the project, which the agent has to be able to edit.",
+              "start": 140.437,
+              "dur": 4.92,
+              "cues": [
+                {
+                  "t": 140.437,
+                  "card": 1
+                }
+              ]
+            },
+            {
+              "text": "So for those paths, GlassJail uses a second kernel feature: the kernel pauses the call and asks GlassJail first.",
+              "start": 145.857,
+              "dur": 7.691,
+              "cues": [
+                {
+                  "t": 145.857,
+                  "card": 2
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "hook",
+          "kind": "term",
+          "chapter": "Files that run later",
+          "title": "glassjail run",
+          "number": 6,
+          "start": 154.548,
+          "end": 170.045,
+          "lines": [
+            {
+              "text": "Watch the agent try to write the hook.",
+              "start": 155.548,
+              "dur": 1.929,
+              "cues": [
+                {
+                  "t": 155.548,
+                  "type": "walls_hook"
+                }
+              ]
+            },
+            {
+              "text": "GlassJail refuses it, and says exactly why: the policy protects the hooks folder.",
+              "start": 157.977,
+              "dur": 5.322,
+              "cues": [
+                {
+                  "t": 157.977,
+                  "mark": "deny  write"
+                }
+              ]
+            },
+            {
+              "text": "The agent sees an ordinary permission error. You see the reason, and so does the record.",
+              "start": 163.799,
+              "dur": 5.246,
+              "cues": [
+                {
+                  "t": 163.799,
+                  "mark": "Permission denied|recorded"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "hard",
+          "kind": "diagram",
+          "chapter": "The hard part",
+          "kicker": "The hard part",
+          "phase": "problem",
+          "title": "Deciding is not enough",
+          "number": 7,
+          "start": 170.045,
+          "end": 194.156,
+          "lines": [
+            {
+              "text": "This next part took the longest to get right.",
+              "start": 171.045,
+              "dur": 2.426,
+              "cues": []
+            },
+            {
+              "text": "When the kernel pauses a call, the file name is still sitting in the agent's memory.",
+              "start": 173.971,
+              "dur": 4.364,
+              "cues": [
+                {
+                  "t": 173.971,
+                  "step": 1
+                }
+              ]
+            },
+            {
+              "text": "GlassJail reads it, and decides.",
+              "start": 178.835,
+              "dur": 1.976,
+              "cues": [
+                {
+                  "t": 178.835,
+                  "step": 2
+                }
+              ]
+            },
+            {
+              "text": "But if GlassJail then handed the call back, the kernel would read that memory a second time.",
+              "start": 181.311,
+              "dur": 5.293,
+              "cues": [
+                {
+                  "t": 181.311,
+                  "step": 3
+                }
+              ]
+            },
+            {
+              "text": "A program could change the name in between, and the decision and the action would be about two different files.",
+              "start": 187.104,
+              "dur": 6.052,
+              "cues": [
+                {
+                  "t": 187.104,
+                  "step": 4
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "race",
+          "kind": "term",
+          "chapter": "The hard part",
+          "title": "go test · the old approach",
+          "number": 7,
+          "start": 194.156,
+          "end": 211.779,
+          "lines": [
+            {
+              "text": "Here is a test of exactly that. One thread opens a file the policy allows, while another keeps changing the name to a protected one, four hundred times.",
+              "start": 195.156,
+              "dur": 9.716,
+              "cues": [
+                {
+                  "t": 195.156,
+                  "type": "race_before"
+                }
+              ]
+            },
+            {
+              "text": "With the old approach, 32 of those four hundred opens landed on the protected file.",
+              "start": 205.371,
+              "dur": 5.408,
+              "cues": [
+                {
+                  "t": 205.371,
+                  "mark": "landed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "fix",
+          "kind": "diagram",
+          "chapter": "The hard part",
+          "kicker": "The fix",
+          "phase": "fix",
+          "title": "Decide and act in one step",
+          "number": 7,
+          "start": 211.779,
+          "end": 230.496,
+          "lines": [
+            {
+              "text": "So GlassJail stopped handing the call back. It opens the file it checked, itself, and hands the agent the result.",
+              "start": 212.779,
+              "dur": 7.32,
+              "cues": [
+                {
+                  "t": 212.779,
+                  "step": 5
+                }
+              ]
+            },
+            {
+              "text": "For a network connection, it connects the agent's own socket to the address it checked.",
+              "start": 220.599,
+              "dur": 4.787,
+              "cues": []
+            },
+            {
+              "text": "The kernel never runs the call, so there is nothing left to change.",
+              "start": 225.886,
+              "dur": 3.61,
+              "cues": [
+                {
+                  "t": 225.886,
+                  "step": 6
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "fixed",
+          "kind": "term",
+          "chapter": "The hard part",
+          "title": "go test · now",
+          "number": 7,
+          "start": 230.496,
+          "end": 242.927,
+          "lines": [
+            {
+              "text": "Now the same tests pass every time, for files, renames, connections and network messages.",
+              "start": 231.496,
+              "dur": 5.97,
+              "cues": [
+                {
+                  "t": 231.496,
+                  "type": "race_after"
+                },
+                {
+                  "t": 231.496,
+                  "mark": "PASS"
+                }
+              ]
+            },
+            {
+              "text": "A refusal was always exact. Now an approval is exact too.",
+              "start": 237.966,
+              "dur": 3.961,
+              "cues": []
+            }
+          ]
+        },
+        {
+          "id": "network",
+          "kind": "term",
+          "chapter": "The doorman",
+          "title": "glassjail run · strict policy",
+          "number": 8,
+          "start": 242.927,
+          "end": 265.534,
+          "lines": [
+            {
+              "text": "Next, the network. With a strict policy, every connection goes through one door: a small proxy on your own machine.",
+              "start": 243.927,
+              "dur": 6.918,
+              "cues": [
+                {
+                  "t": 243.927,
+                  "type": "net_allowed"
+                }
+              ]
+            },
+            {
+              "text": "An allowed address goes straight through.",
+              "start": 251.345,
+              "dur": 1.77,
+              "cues": [
+                {
+                  "t": 251.345,
+                  "mark": "http_code=200"
+                }
+              ]
+            },
+            {
+              "text": "A denied one is refused in milliseconds, and the reason is written down.",
+              "start": 253.615,
+              "dur": 4.319,
+              "cues": [
+                {
+                  "t": 253.615,
+                  "unmark": true
+                },
+                {
+                  "t": 253.615,
+                  "type": "net_denied"
+                },
+                {
+                  "t": 253.615,
+                  "mark": "net deny"
+                }
+              ]
+            },
+            {
+              "text": "And a program that tries to go around the proxy can't. The kernel only lets it reach the proxy's port.",
+              "start": 258.434,
+              "dur": 6.1,
+              "cues": [
+                {
+                  "t": 258.434,
+                  "unmark": true
+                },
+                {
+                  "t": 258.434,
+                  "type": "net_direct"
+                },
+                {
+                  "t": 258.434,
+                  "mark": "direct deny"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "approve",
+          "kind": "ui",
+          "chapter": "Live approval",
+          "session": "live",
+          "number": 9,
+          "start": 265.534,
+          "end": 290.073,
+          "lines": [
+            {
+              "text": "An address the policy has never seen waits for you. Here it is, live, in the dashboard.",
+              "start": 266.534,
+              "dur": 5.139,
+              "cues": [
+                {
+                  "t": 266.534,
+                  "focus": ".approval-card"
+                }
+              ]
+            },
+            {
+              "text": "Which program is asking, and where it wants to go.",
+              "start": 272.173,
+              "dur": 2.845,
+              "cues": [
+                {
+                  "t": 272.173,
+                  "focus": ".approval-what, .approval-dest"
+                }
+              ]
+            },
+            {
+              "text": "You can allow it once, for this session, or always, which writes the rule into the policy for you.",
+              "start": 275.517,
+              "dur": 5.582,
+              "cues": [
+                {
+                  "t": 275.517,
+                  "focus": ".approval-actions"
+                }
+              ]
+            },
+            {
+              "text": "Let's allow it once.",
+              "start": 281.599,
+              "dur": 1.21,
+              "cues": [
+                {
+                  "t": 281.599,
+                  "click": "Allow once"
+                }
+              ]
+            },
+            {
+              "text": "The connection goes through, and the decision is recorded with everything else.",
+              "start": 284.909,
+              "dur": 4.165,
+              "cues": [
+                {
+                  "t": 285.509,
+                  "focus": "panel:Network"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "record",
+          "kind": "ui",
+          "chapter": "The flight recorder",
+          "session": "agent",
+          "number": 10,
+          "start": 290.073,
+          "end": 313.826,
+          "lines": [
+            {
+              "text": "Every session is recorded. Here is a complete agent session from earlier.",
+              "start": 291.073,
+              "dur": 4.372,
+              "cues": [
+                {
+                  "t": 291.073,
+                  "session": "agent"
+                },
+                {
+                  "t": 292.273,
+                  "clear": true
+                }
+              ]
+            },
+            {
+              "text": "At the top: how it ended, how long it ran, and how many connections were blocked.",
+              "start": 295.946,
+              "dur": 4.709,
+              "cues": [
+                {
+                  "t": 295.946,
+                  "focus": ".status-row"
+                }
+              ]
+            },
+            {
+              "text": "The files panel shows the git hook it was refused, and why.",
+              "start": 301.155,
+              "dur": 3.51,
+              "cues": [
+                {
+                  "t": 301.155,
+                  "focus": "panel:Files"
+                }
+              ]
+            },
+            {
+              "text": "The network panel lists every address, with the bytes sent and received.",
+              "start": 305.165,
+              "dur": 4.042,
+              "cues": [
+                {
+                  "t": 305.165,
+                  "focus": "panel:Network"
+                }
+              ]
+            },
+            {
+              "text": "And the timeline shows every program it ran, in order.",
+              "start": 309.707,
+              "dur": 3.119,
+              "cues": [
+                {
+                  "t": 309.707,
+                  "focus": "panel:Timeline"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "intent",
+          "kind": "ui",
+          "chapter": "Said versus did",
+          "session": "agent",
+          "number": 11,
+          "start": 313.826,
+          "end": 337.685,
+          "lines": [
+            {
+              "text": "Agents can also tell GlassJail what they're doing, one tool call at a time.",
+              "start": 314.826,
+              "dur": 4.471,
+              "cues": [
+                {
+                  "t": 314.826,
+                  "focus": "panel:Tool calls"
+                }
+              ]
+            },
+            {
+              "text": "Every action is then labelled with the call it happened during.",
+              "start": 319.797,
+              "dur": 3.434,
+              "cues": [
+                {
+                  "t": 319.797,
+                  "focus": ".calls"
+                }
+              ]
+            },
+            {
+              "text": "Which gives you the number that matters: six actions happened during no announced call at all.",
+              "start": 323.732,
+              "dur": 5.071,
+              "cues": [
+                {
+                  "t": 323.732,
+                  "focus": "panel:Tool calls",
+                  "pulse": "panel:Tool calls .panel-count-bad"
+                }
+              ]
+            },
+            {
+              "text": "And an announcement never grants anything. A call that says it's reading a file is still refused if it writes to a git hook.",
+              "start": 329.303,
+              "dur": 7.382,
+              "cues": [
+                {
+                  "t": 329.303,
+                  "clear": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "built",
+          "kind": "slide",
+          "chapter": "How it's built",
+          "kicker": "How it's built",
+          "layout": "stats",
+          "title": "Written against the kernel, not around it",
+          "stats": [
+            {
+              "value": "0",
+              "label": "third-party dependencies"
+            },
+            {
+              "value": "11,000",
+              "label": "lines of Go"
+            },
+            {
+              "value": "7,400",
+              "label": "lines of tests, on the real kernel"
+            },
+            {
+              "value": "2",
+              "label": "processor architectures in CI"
+            }
+          ],
+          "number": 12,
+          "start": 337.685,
+          "end": 366.607,
+          "lines": [
+            {
+              "text": "GlassJail is written in Go, with no third-party dependencies at all.",
+              "start": 338.685,
+              "dur": 4.2,
+              "cues": [
+                {
+                  "t": 338.685,
+                  "card": 0
+                }
+              ]
+            },
+            {
+              "text": "The kernel interfaces, the filter, the proxy and the dashboard server are built directly on the standard library.",
+              "start": 343.385,
+              "dur": 6.636,
+              "cues": [
+                {
+                  "t": 343.385,
+                  "card": 1
+                }
+              ]
+            },
+            {
+              "text": "Over seven thousand lines of tests run against the real kernel, on two processor architectures, plus browser tests for the dashboard.",
+              "start": 350.521,
+              "dur": 8.095,
+              "cues": [
+                {
+                  "t": 350.521,
+                  "card": 2
+                },
+                {
+                  "t": 355.021,
+                  "card": 3
+                }
+              ]
+            },
+            {
+              "text": "And every design decision, including the ones that turned out to be wrong, is written down in the repository.",
+              "start": 359.116,
+              "dur": 6.491,
+              "cues": [
+                {
+                  "t": 359.116,
+                  "card": -1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "questions",
+          "kind": "slide",
+          "chapter": "Questions you'll get",
+          "kicker": "Presenting it",
+          "layout": "list",
+          "title": "Questions you'll get",
+          "cards": [
+            {
+              "title": "“Isn't this just a container?”",
+              "body": "No. It uses your own tools and files, with most of the machine taken away."
+            },
+            {
+              "title": "“What if GlassJail has a bug?”",
+              "body": "The walls are kernel rules, set before the agent starts. They hold anyway."
+            },
+            {
+              "title": "“Can a program change its mind after the check?”",
+              "body": "No. GlassJail acts on exactly what it checked, and four tests prove it."
+            },
+            {
+              "title": "“Does it read my traffic?”",
+              "body": "No. It sees where connections go and how much data moves, never what's inside."
+            }
+          ],
+          "number": 13,
+          "start": 366.607,
+          "end": 398.656,
+          "lines": [
+            {
+              "text": "A few questions you're likely to get.",
+              "start": 367.607,
+              "dur": 2.015,
+              "cues": []
+            },
+            {
+              "text": "Isn't this just a container? No. It uses your own tools and files, with most of the machine taken away.",
+              "start": 370.122,
+              "dur": 6.61,
+              "cues": [
+                {
+                  "t": 370.122,
+                  "card": 0
+                }
+              ]
+            },
+            {
+              "text": "What if GlassJail has a bug? The walls are kernel rules, set before the agent starts, so they hold anyway.",
+              "start": 377.231,
+              "dur": 6.675,
+              "cues": [
+                {
+                  "t": 377.231,
+                  "card": 1
+                }
+              ]
+            },
+            {
+              "text": "Can a program change a file name after the check? No. GlassJail acts on exactly what it checked.",
+              "start": 384.407,
+              "dur": 6.266,
+              "cues": [
+                {
+                  "t": 384.407,
+                  "card": 2
+                }
+              ]
+            },
+            {
+              "text": "And does it read your traffic? No. It sees where connections go and how much data moves, never what's inside.",
+              "start": 391.173,
+              "dur": 6.483,
+              "cues": [
+                {
+                  "t": 391.173,
+                  "card": 3
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "close",
+          "kind": "slide",
+          "chapter": "Thank you",
+          "kicker": "Open source · MIT",
+          "layout": "title",
+          "title": "GlassJail",
+          "sub": "See and control everything your AI coding agent does.",
+          "foot": "github.com/PARTHSHARMA4010/GlassJail",
+          "number": 0,
+          "start": 398.656,
+          "end": 406.729,
+          "lines": [
+            {
+              "text": "That's GlassJail. See and control everything your AI coding agent does. It's all on GitHub.",
+              "start": 399.656,
+              "dur": 6.073,
+              "cues": []
+            }
+          ]
+        }
+      ]
+    },
+    "short": {
+      "total": 130.12,
+      "scenes": [
+        {
+          "id": "introShort",
+          "kind": "slide",
+          "chapter": "Welcome",
+          "kicker": "Demo",
+          "layout": "title",
+          "title": "GlassJail",
+          "sub": "Kernel walls, live approvals and a complete record, for AI coding agents.",
+          "foot": "github.com/PARTHSHARMA4010/GlassJail",
+          "number": 0,
+          "start": 0.4,
+          "end": 8.523,
+          "lines": [
+            {
+              "text": "This is GlassJail: kernel walls, live approvals, and a complete record, for AI coding agents.",
+              "start": 1.4,
+              "dur": 6.123,
+              "cues": []
+            }
+          ]
+        },
+        {
+          "id": "problemShort",
+          "kind": "slide",
+          "chapter": "The problem",
+          "kicker": "The problem",
+          "layout": "grid",
+          "title": "Your coding agent runs with everything you have",
+          "cards": [
+            {
+              "title": "Your keys",
+              "body": "SSH keys, cloud credentials, and tokens in your environment."
+            },
+            {
+              "title": "Your repository",
+              "body": "Including a git hook, which runs the next time you commit."
+            },
+            {
+              "title": "Your network",
+              "body": "Any address on the internet, with no record of which."
+            }
+          ],
+          "number": 1,
+          "start": 8.523,
+          "end": 31.832,
+          "lines": [
+            {
+              "text": "Coding agents run commands as you. Whatever you can read, they can read.",
+              "start": 9.523,
+              "dur": 4.328,
+              "cues": [
+                {
+                  "t": 9.523,
+                  "card": 0
+                }
+              ]
+            },
+            {
+              "text": "Whatever you can change, they can change, including a git hook that runs on your next commit.",
+              "start": 14.351,
+              "dur": 5.511,
+              "cues": [
+                {
+                  "t": 14.351,
+                  "card": 1
+                }
+              ]
+            },
+            {
+              "text": "And they can reach anything on the internet, with no record of where they went.",
+              "start": 20.362,
+              "dur": 4.354,
+              "cues": [
+                {
+                  "t": 20.362,
+                  "card": 2
+                }
+              ]
+            },
+            {
+              "text": "Today the choice is a container, which takes your tools away, or rules that nothing enforces.",
+              "start": 25.216,
+              "dur": 5.617,
+              "cues": [
+                {
+                  "t": 25.216,
+                  "card": -1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ideaShort",
+          "kind": "slide",
+          "chapter": "The idea",
+          "kicker": "The idea",
+          "layout": "list",
+          "title": "Walls, a doorman, and a flight recorder",
+          "cards": [
+            {
+              "title": "1 · Walls",
+              "body": "The Linux kernel limits where the agent can read, write and run programs."
+            },
+            {
+              "title": "2 · Ask",
+              "body": "A network address it has never used waits for your answer."
+            },
+            {
+              "title": "3 · Record",
+              "body": "Every program, connection and file change, with the reason for each decision."
+            },
+            {
+              "title": "4 · Compare",
+              "body": "What the agent said it was doing, next to what it actually did."
+            }
+          ],
+          "number": 2,
+          "start": 31.832,
+          "end": 47.458,
+          "lines": [
+            {
+              "text": "GlassJail is one small program that runs your agent for you. No root, no container.",
+              "start": 32.832,
+              "dur": 5.472,
+              "cues": []
+            },
+            {
+              "text": "The kernel walls it in, a new address waits for your answer, everything is recorded, and what it said is compared with what it did.",
+              "start": 38.804,
+              "dur": 7.654,
+              "cues": [
+                {
+                  "t": 38.804,
+                  "card": 0
+                },
+                {
+                  "t": 40.404,
+                  "card": 1
+                },
+                {
+                  "t": 42.404,
+                  "card": 2
+                },
+                {
+                  "t": 44.004,
+                  "card": 3
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wallsShort",
+          "kind": "term",
+          "chapter": "The walls",
+          "title": "glassjail run",
+          "number": 3,
+          "start": 47.458,
+          "end": 56.117,
+          "lines": [
+            {
+              "text": "Inside GlassJail, the private key is out of reach.",
+              "start": 48.458,
+              "dur": 3.095,
+              "cues": [
+                {
+                  "t": 48.458,
+                  "type": "walls_secret"
+                },
+                {
+                  "t": 48.458,
+                  "mark": "Permission denied"
+                }
+              ]
+            },
+            {
+              "text": "And the git hook is refused, with the reason recorded.",
+              "start": 52.053,
+              "dur": 3.064,
+              "cues": [
+                {
+                  "t": 52.053,
+                  "unmark": true
+                },
+                {
+                  "t": 52.053,
+                  "type": "walls_hook"
+                },
+                {
+                  "t": 52.053,
+                  "mark": "deny  write"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "hardShort",
+          "kind": "diagram",
+          "chapter": "The hard part",
+          "kicker": "The hard part",
+          "phase": "problem",
+          "title": "Deciding is not enough",
+          "number": 4,
+          "start": 56.117,
+          "end": 68.842,
+          "lines": [
+            {
+              "text": "The hard part: the file name lives in the agent's memory.",
+              "start": 57.117,
+              "dur": 3.338,
+              "cues": [
+                {
+                  "t": 57.117,
+                  "step": 1
+                },
+                {
+                  "t": 58.617,
+                  "step": 2
+                }
+              ]
+            },
+            {
+              "text": "If GlassJail handed the call back, the kernel would read it a second time, and a program could change it in between.",
+              "start": 60.955,
+              "dur": 6.887,
+              "cues": [
+                {
+                  "t": 60.955,
+                  "step": 3
+                },
+                {
+                  "t": 64.155,
+                  "step": 4
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "raceShort",
+          "kind": "term",
+          "chapter": "The hard part",
+          "title": "go test · the old approach",
+          "number": 4,
+          "start": 68.842,
+          "end": 75.59,
+          "lines": [
+            {
+              "text": "In this test, 32 of four hundred opens landed on the protected file.",
+              "start": 69.842,
+              "dur": 4.747,
+              "cues": [
+                {
+                  "t": 69.842,
+                  "type": "race_before"
+                },
+                {
+                  "t": 69.842,
+                  "mark": "landed"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "fixShort",
+          "kind": "diagram",
+          "chapter": "The fix",
+          "kicker": "The fix",
+          "phase": "fix",
+          "title": "Decide and act in one step",
+          "number": 5,
+          "start": 75.59,
+          "end": 83.778,
+          "lines": [
+            {
+              "text": "So GlassJail does the work itself, on exactly what it checked. Now the tests pass every time.",
+              "start": 76.59,
+              "dur": 6.189,
+              "cues": [
+                {
+                  "t": 76.59,
+                  "step": 5
+                },
+                {
+                  "t": 80.09,
+                  "step": 6
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "networkShort",
+          "kind": "term",
+          "chapter": "The doorman",
+          "title": "glassjail run · strict policy",
+          "number": 6,
+          "start": 83.778,
+          "end": 94.397,
+          "lines": [
+            {
+              "text": "With a strict policy, the network has one door. An allowed address goes straight through.",
+              "start": 84.778,
+              "dur": 4.907,
+              "cues": [
+                {
+                  "t": 84.778,
+                  "type": "net_allowed"
+                },
+                {
+                  "t": 84.778,
+                  "mark": "http_code=200"
+                }
+              ]
+            },
+            {
+              "text": "A denied one is refused, with the reason written down.",
+              "start": 90.185,
+              "dur": 3.212,
+              "cues": [
+                {
+                  "t": 90.185,
+                  "unmark": true
+                },
+                {
+                  "t": 90.185,
+                  "type": "net_denied"
+                },
+                {
+                  "t": 90.185,
+                  "mark": "net deny"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "approveShort",
+          "kind": "ui",
+          "chapter": "Live approval",
+          "session": "live",
+          "number": 7,
+          "start": 94.397,
+          "end": 107.627,
+          "lines": [
+            {
+              "text": "An address the policy has never seen waits for you in the dashboard.",
+              "start": 95.397,
+              "dur": 3.712,
+              "cues": [
+                {
+                  "t": 95.397,
+                  "focus": ".approval-card"
+                }
+              ]
+            },
+            {
+              "text": "Allow it once, for the session, or always.",
+              "start": 99.608,
+              "dur": 2.44,
+              "cues": [
+                {
+                  "t": 99.608,
+                  "focus": ".approval-actions"
+                },
+                {
+                  "t": 102.049,
+                  "click": "Allow once"
+                }
+              ]
+            },
+            {
+              "text": "It goes through, and the answer is recorded.",
+              "start": 104.149,
+              "dur": 2.479,
+              "cues": [
+                {
+                  "t": 104.549,
+                  "focus": "panel:Network"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "intentShort",
+          "kind": "ui",
+          "chapter": "Said versus did",
+          "session": "agent",
+          "number": 8,
+          "start": 107.627,
+          "end": 115.912,
+          "lines": [
+            {
+              "text": "And every action is labelled with the tool call the agent announced.",
+              "start": 108.627,
+              "dur": 3.833,
+              "cues": [
+                {
+                  "t": 108.627,
+                  "session": "agent"
+                },
+                {
+                  "t": 109.827,
+                  "focus": "panel:Tool calls"
+                }
+              ]
+            },
+            {
+              "text": "Here, six happened during none of them.",
+              "start": 112.96,
+              "dur": 1.951,
+              "cues": [
+                {
+                  "t": 112.96,
+                  "focus": "panel:Tool calls",
+                  "pulse": "panel:Tool calls .panel-count-bad"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "builtShort",
+          "kind": "slide",
+          "chapter": "How it's built",
+          "kicker": "How it's built",
+          "layout": "stats",
+          "title": "Written against the kernel, not around it",
+          "stats": [
+            {
+              "value": "0",
+              "label": "third-party dependencies"
+            },
+            {
+              "value": "11,000",
+              "label": "lines of Go"
+            },
+            {
+              "value": "7,400",
+              "label": "lines of tests, on the real kernel"
+            },
+            {
+              "value": "2",
+              "label": "processor architectures in CI"
+            }
+          ],
+          "number": 9,
+          "start": 115.912,
+          "end": 125.215,
+          "lines": [
+            {
+              "text": "It's written in Go with no third-party dependencies, and tested against the real kernel on two processor architectures.",
+              "start": 116.912,
+              "dur": 7.304,
+              "cues": [
+                {
+                  "t": 116.912,
+                  "card": 0
+                },
+                {
+                  "t": 119.112,
+                  "card": 1
+                },
+                {
+                  "t": 121.312,
+                  "card": 2
+                },
+                {
+                  "t": 123.112,
+                  "card": 3
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "closeShort",
+          "kind": "slide",
+          "chapter": "Thank you",
+          "kicker": "Open source · MIT",
+          "layout": "title",
+          "title": "GlassJail",
+          "sub": "See and control everything your AI coding agent does.",
+          "foot": "github.com/PARTHSHARMA4010/GlassJail",
+          "number": 0,
+          "start": 125.215,
+          "end": 129.52,
+          "lines": [
+            {
+              "text": "That's GlassJail. It's all on GitHub.",
+              "start": 126.215,
+              "dur": 2.305,
+              "cues": []
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -24,7 +24,11 @@ node_modules/
 web/test-results/
 web/playwright-report/
 
-# Demo output that is regenerated rather than kept: the per-scene stills,
-# and the narration audio, which demo/narrate.sh builds from the script.
-demo/frames/
-demo/audio/
+# Demo tooling and intermediate output. The finished videos, the script and
+# the subtitles are kept; everything here is rebuilt from demo/story.mjs.
+demo/voice/node_modules/
+demo/voice/out/
+demo/voice/samples/
+demo/voice/sample.mjs
+demo/video/raw-*.webm
+demo/video/.raw/

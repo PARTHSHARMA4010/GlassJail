@@ -1,0 +1,87 @@
+1
+00:00:01,400 --> 00:00:07,773
+This is GlassJail: kernel walls, live approvals, and a complete record, for AI coding agents.
+
+2
+00:00:09,523 --> 00:00:14,101
+Coding agents run commands as you. Whatever you can read, they can read.
+
+3
+00:00:14,351 --> 00:00:20,112
+Whatever you can change, they can change, including a git hook that runs on your next commit.
+
+4
+00:00:20,362 --> 00:00:24,966
+And they can reach anything on the internet, with no record of where they went.
+
+5
+00:00:25,216 --> 00:00:31,083
+Today the choice is a container, which takes your tools away, or rules that nothing enforces.
+
+6
+00:00:32,832 --> 00:00:38,554
+GlassJail is one small program that runs your agent for you. No root, no container.
+
+7
+00:00:38,804 --> 00:00:46,708
+The kernel walls it in, a new address waits for your answer, everything is recorded, and what it said is compared with what it did.
+
+8
+00:00:48,458 --> 00:00:51,803
+Inside GlassJail, the private key is out of reach.
+
+9
+00:00:52,053 --> 00:00:55,367
+And the git hook is refused, with the reason recorded.
+
+10
+00:00:57,117 --> 00:01:00,705
+The hard part: the file name lives in the agent's memory.
+
+11
+00:01:00,955 --> 00:01:08,092
+If GlassJail handed the call back, the kernel would read it a second time, and a program could change it in between.
+
+12
+00:01:09,842 --> 00:01:14,839
+In this test, 32 of four hundred opens landed on the protected file.
+
+13
+00:01:16,590 --> 00:01:23,029
+So GlassJail does the work itself, on exactly what it checked. Now the tests pass every time.
+
+14
+00:01:24,778 --> 00:01:29,935
+With a strict policy, the network has one door. An allowed address goes straight through.
+
+15
+00:01:30,185 --> 00:01:33,647
+A denied one is refused, with the reason written down.
+
+16
+00:01:35,397 --> 00:01:39,359
+An address the policy has never seen waits for you in the dashboard.
+
+17
+00:01:39,608 --> 00:01:42,298
+Allow it once, for the session, or always.
+
+18
+00:01:44,149 --> 00:01:46,878
+It goes through, and the answer is recorded.
+
+19
+00:01:48,627 --> 00:01:52,710
+And every action is labelled with the tool call the agent announced.
+
+20
+00:01:52,960 --> 00:01:55,161
+Here, six happened during none of them.
+
+21
+00:01:56,912 --> 00:02:04,466
+It's written in Go with no third-party dependencies, and tested against the real kernel on two processor architectures.
+
+22
+00:02:06,215 --> 00:02:08,770
+That's GlassJail. It's all on GitHub.

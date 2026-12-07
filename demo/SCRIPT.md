@@ -1,192 +1,192 @@
 # Demo narration
 
-Two versions, both driven by [player.html](player.html): the long one is the
-walkthrough to send to an engineer or talk through in an interview, the
-short one is for a feed. Every terminal frame in the player is output
-captured from a real run by [capture.sh](capture.sh); the dashboard frames
-are screenshots taken by [../web/scripts/shots.mjs](../web/scripts/shots.mjs)
-against a live session.
+Generated from [story.mjs](story.mjs) by `demo/voice/speak.mjs`; edit the story, not this file.
+Times are where each line starts in the finished video.
 
-Timings are what the player uses. Read the lines at an unhurried pace and
-they land; the player waits for you rather than the other way round, because
-each scene's length is set here.
+## The full walkthrough — 6:47
 
----
+### 0:00 Welcome
 
-## The long version — about eight minutes
+- `0:01` Welcome. This video walks you through GlassJail from start to finish: the problem, how it works, and a live demo.
 
-### 1 · The problem (0:00)
+### 0:09 1 · The problem
 
-> An AI coding agent runs shell commands on your machine, and it has exactly
-> what you have.
->
-> It can read your SSH private key.
->
-> It can write a git hook — a file that runs the next time you commit, long
-> after the agent has finished.
->
-> And it can reach any host on the internet.
->
-> The usual answers are a container, which takes your toolchain away, or a
-> list of rules in a configuration file that nothing enforces at the moment
-> it matters.
+- `0:10` AI coding agents now run commands on your machine all day. They install packages, run tests, and edit your files.
+- `0:18` To do that, they run as you. Whatever you can read, they can read.
+- `0:22` Whatever you can change, they can change, including files that run later, like a git hook that runs on your next commit.
+- `0:30` And they can reach any address on the internet, with no record of where they went.
 
-### 2 · What GlassJail is (0:42)
+### 0:35 2 · What happens today
 
-> GlassJail is one static Go binary. No root, no container, no daemon.
->
-> It gives you three things: walls the kernel enforces, a doorman that asks
-> you before anything new reaches the network, and a flight recorder of
-> everything that happened.
->
-> It starts by telling you what your own kernel can do.
+- `0:36` Here is an ordinary terminal, which is exactly what an agent gets.
+- `0:41` It can read your private SSH key.
+- `0:44` And it can write a git hook.
+- `0:46` Nothing stops it, and nothing records that it happened.
+- `0:49` Today the choice is a container, which takes your tools away, or a list of rules that nothing enforces.
 
-### 3 · The walls (1:20)
+### 0:56 3 · The idea
 
-> The walls are Landlock, a Linux feature any unprivileged process can use.
-> Allowlist only. Inherited by every child process. And once installed it
-> cannot be removed, not even by the process that installed it.
->
-> So the agent can work in its project, and your SSH key simply is not there
-> to be read. Your tokens are not in its environment either.
->
-> And the build still works — because this is not a container. It is your own
-> filesystem, with most of it taken away.
+- `0:57` GlassJail is one small program that runs your agent for you. No root access, no container, nothing running in the background.
+- `1:06` One: walls. The Linux kernel itself limits where the agent can read, write, and run programs.
+- `1:13` Two: it asks. A network address the agent has never used waits until you say yes.
+- `1:19` Three: it records every program, connection and file change, with the reason for each decision.
+- `1:25` And four: it compares what the agent said it was doing with what actually happened.
 
-### 4 · What the kernel cannot say (2:15)
+### 1:31 4 · Your kernel
 
-> There is one thing Landlock cannot express. Its rules only ever grant
-> access, so there is no way to say: this directory, except that file.
->
-> And a git hook lives inside the project the agent has to be able to write.
->
-> So for those paths GlassJail uses the kernel's other interface: seccomp
-> user-notification. The kernel pauses the system call and asks a supervisor
-> process what to do about it.
->
-> The agent gets a refusal with a reason, instead of a mysterious error.
+- `1:32` It starts by checking what your kernel can do.
+- `1:35` These protections are enforced by the kernel itself, so they hold even if GlassJail has a bug.
+- `1:41` These are decisions no kernel rule can express. GlassJail makes them, and then carries them out itself.
 
-### 5 · The hard part (3:05)
+### 1:48 5 · The walls
 
-> This is the part that took longest to get right.
->
-> When the kernel pauses a call, the path is a pointer into the agent's own
-> memory. The supervisor reads it, and decides. And then, if the answer is
-> yes, the kernel reads that memory again to carry the call out.
->
-> Another thread can change it in between. The decision and the effect are
-> two different events.
->
-> So here is a test. One thread opens a file the policy allows, while another
-> rewrites the path to one the policy refuses, four hundred times.
->
-> With the old behaviour, *N* of those four hundred opens landed on the
-> protected file.
->
-> (The player reads *N* out of the captured test output, because a race is a
-> race and the number moves from run to run. It was 32 in the recording.)
->
-> The fix is to stop handing the call back to the kernel. GlassJail performs
-> the operation itself: it opens the path it checked, with symbolic links
-> refused, and installs the descriptor into the agent in one kernel
-> operation. For a connection it borrows the agent's own socket and connects
-> that socket itself.
->
-> Now the same test passes every time. A refusal was always exact. An
-> approval is exact too.
+- `1:49` Now the same agent, inside GlassJail. First, the private key.
+- `1:54` Permission denied. The key is not inside the walls, so it cannot be read.
+- `1:59` Secrets in your environment don't reach it either.
+- `2:02` Zero matches for the token.
+- `2:04` And the build still works, because this is your own machine with most of it taken away, not a container.
 
-### 6 · The doorman (4:40)
+### 2:11 6 · Files that run later
 
-> The network goes through one door: a proxy on loopback that serves only
-> the process being sandboxed.
->
-> A destination the policy allows passes through. One it denies is refused in
-> milliseconds, and the reason is recorded.
->
-> A program that ignores the proxy settings cannot get out anyway — the
-> kernel allows that one port and no other.
->
-> And anything the policy says nothing about waits for you. In a second
-> terminal, or in a browser.
+- `2:12` There is one gap. The kernel's rules only ever grant access. They cannot say: this folder, except that one file.
+- `2:20` And a git hook lives inside the project, which the agent has to be able to edit.
+- `2:25` So for those paths, GlassJail uses a second kernel feature: the kernel pauses the call and asks GlassJail first.
 
-### 7 · The flight recorder (5:45)
+### 2:34 6 · Files that run later
 
-> Every run is recorded: what ran, where it connected, how many bytes moved,
-> what was refused and why.
->
-> One file you can send to somebody, or the same page live on loopback.
+- `2:35` Watch the agent try to write the hook.
+- `2:37` GlassJail refuses it, and says exactly why: the policy protects the hooks folder.
+- `2:43` The agent sees an ordinary permission error. You see the reason, and so does the record.
 
-### 8 · What it said against what it did (6:30)
+### 2:50 7 · The hard part
 
-> And the part I like most.
->
-> If the agent announces its tool calls, every recorded action is labelled
-> with the call it happened during. Which gives you the number that actually
-> matters: how much happened that the agent never mentioned.
->
-> Three calls announced. Six actions during none of them.
->
-> An announcement is a claim, never a permission. A call that says it is
-> reading a file is refused from writing to a git hook exactly as it would be
-> in silence.
+- `2:51` This next part took the longest to get right.
+- `2:53` When the kernel pauses a call, the file name is still sitting in the agent's memory.
+- `2:58` GlassJail reads it, and decides.
+- `3:01` But if GlassJail then handed the call back, the kernel would read that memory a second time.
+- `3:07` A program could change the name in between, and the decision and the action would be about two different files.
 
-### 9 · How it is built (7:20)
+### 3:14 7 · The hard part
 
-> Eleven thousand lines of Go, and no third-party dependencies at all: the
-> Landlock rules, the BPF filter, the egress proxy and the dashboard server
-> are written against the kernel and the standard library directly.
->
-> Seven thousand lines of tests that drive the real kernel interfaces on two
-> architectures, and browser tests for the dashboard.
->
-> Every decision, including the ones that turned out to be wrong, is written
-> down in the repository.
+- `3:15` Here is a test of exactly that. One thread opens a file the policy allows, while another keeps changing the name to a protected one, four hundred times.
+- `3:25` With the old approach, 32 of those four hundred opens landed on the protected file.
 
----
+### 3:31 7 · The hard part
 
-## The short version — about three minutes
+- `3:32` So GlassJail stopped handing the call back. It opens the file it checked, itself, and hands the agent the result.
+- `3:40` For a network connection, it connects the agent's own socket to the address it checked.
+- `3:45` The kernel never runs the call, so there is nothing left to change.
 
-Scenes 1, 4, 5, 6, 8 and 9, cut down. The player serves it at
-`player.html#short`.
+### 3:50 7 · The hard part
 
-### 1 · The problem (0:00)
+- `3:51` Now the same tests pass every time, for files, renames, connections and network messages.
+- `3:57` A refusal was always exact. Now an approval is exact too.
 
-> An AI coding agent runs shell commands with everything you have. It can
-> read your SSH key, write a git hook that runs after it is gone, and reach
-> any host on the internet.
+### 4:02 8 · The doorman
 
-### 2 · The walls (0:25)
+- `4:03` Next, the network. With a strict policy, every connection goes through one door: a small proxy on your own machine.
+- `4:11` An allowed address goes straight through.
+- `4:13` A denied one is refused in milliseconds, and the reason is written down.
+- `4:18` And a program that tries to go around the proxy can't. The kernel only lets it reach the proxy's port.
 
-> GlassJail is one static Go binary that puts kernel-enforced walls around
-> it. The agent works in its project; your key is not there to be read.
->
-> A git hook lives inside that project, though — and Landlock cannot say
-> "this directory, except that file". So GlassJail watches the calls that
-> change a file, and refuses that one with a reason.
+### 4:25 9 · Live approval
 
-### 3 · Why that is hard (1:00)
+- `4:26` An address the policy has never seen waits for you. Here it is, live, in the dashboard.
+- `4:32` Which program is asking, and where it wants to go.
+- `4:35` You can allow it once, for this session, or always, which writes the rule into the policy for you.
+- `4:41` Let's allow it once.
+- `4:44` The connection goes through, and the decision is recorded with everything else.
 
-> The path it checks is a pointer into the agent's memory, and the kernel
-> reads that memory again to carry the call out. Another thread can change it
-> in between.
->
-> In this test, *N* of four hundred opens used to land on the protected
-> file. So GlassJail stopped handing the call back: it performs the
-> operation itself, on the path it checked. Now none of them do.
+### 4:50 10 · The flight recorder
 
-### 4 · The doorman (1:45)
+- `4:51` Every session is recorded. Here is a complete agent session from earlier.
+- `4:55` At the top: how it ended, how long it ran, and how many connections were blocked.
+- `5:01` The files panel shows the git hook it was refused, and why.
+- `5:05` The network panel lists every address, with the bytes sent and received.
+- `5:09` And the timeline shows every program it ran, in order.
 
-> The network goes through one door. Known destinations pass, denied ones are
-> refused with a reason, and anything new waits for you — in a terminal or a
-> browser.
+### 5:13 11 · Said versus did
 
-### 5 · The record (2:15)
+- `5:14` Agents can also tell GlassJail what they're doing, one tool call at a time.
+- `5:19` Every action is then labelled with the call it happened during.
+- `5:23` Which gives you the number that matters: six actions happened during no announced call at all.
+- `5:29` And an announcement never grants anything. A call that says it's reading a file is still refused if it writes to a git hook.
 
-> Every run is recorded. And if the agent announces its tool calls, you get
-> the number that matters: three calls announced, six actions during none of
-> them.
+### 5:37 12 · How it's built
 
-### 6 · Close (2:40)
+- `5:38` GlassJail is written in Go, with no third-party dependencies at all.
+- `5:43` The kernel interfaces, the filter, the proxy and the dashboard server are built directly on the standard library.
+- `5:50` Over seven thousand lines of tests run against the real kernel, on two processor architectures, plus browser tests for the dashboard.
+- `5:59` And every design decision, including the ones that turned out to be wrong, is written down in the repository.
 
-> Eleven thousand lines of Go, no dependencies, kernel tests on two
-> architectures. Everything is on GitHub.
+### 6:06 13 · Questions you'll get
+
+- `6:07` A few questions you're likely to get.
+- `6:10` Isn't this just a container? No. It uses your own tools and files, with most of the machine taken away.
+- `6:17` What if GlassJail has a bug? The walls are kernel rules, set before the agent starts, so they hold anyway.
+- `6:24` Can a program change a file name after the check? No. GlassJail acts on exactly what it checked.
+- `6:31` And does it read your traffic? No. It sees where connections go and how much data moves, never what's inside.
+
+### 6:38 Thank you
+
+- `6:39` That's GlassJail. See and control everything your AI coding agent does. It's all on GitHub.
+
+## The short cut — 2:10
+
+### 0:00 Welcome
+
+- `0:01` This is GlassJail: kernel walls, live approvals, and a complete record, for AI coding agents.
+
+### 0:08 1 · The problem
+
+- `0:09` Coding agents run commands as you. Whatever you can read, they can read.
+- `0:14` Whatever you can change, they can change, including a git hook that runs on your next commit.
+- `0:20` And they can reach anything on the internet, with no record of where they went.
+- `0:25` Today the choice is a container, which takes your tools away, or rules that nothing enforces.
+
+### 0:31 2 · The idea
+
+- `0:32` GlassJail is one small program that runs your agent for you. No root, no container.
+- `0:38` The kernel walls it in, a new address waits for your answer, everything is recorded, and what it said is compared with what it did.
+
+### 0:47 3 · The walls
+
+- `0:48` Inside GlassJail, the private key is out of reach.
+- `0:52` And the git hook is refused, with the reason recorded.
+
+### 0:56 4 · The hard part
+
+- `0:57` The hard part: the file name lives in the agent's memory.
+- `1:00` If GlassJail handed the call back, the kernel would read it a second time, and a program could change it in between.
+
+### 1:08 4 · The hard part
+
+- `1:09` In this test, 32 of four hundred opens landed on the protected file.
+
+### 1:15 5 · The fix
+
+- `1:16` So GlassJail does the work itself, on exactly what it checked. Now the tests pass every time.
+
+### 1:23 6 · The doorman
+
+- `1:24` With a strict policy, the network has one door. An allowed address goes straight through.
+- `1:30` A denied one is refused, with the reason written down.
+
+### 1:34 7 · Live approval
+
+- `1:35` An address the policy has never seen waits for you in the dashboard.
+- `1:39` Allow it once, for the session, or always.
+- `1:44` It goes through, and the answer is recorded.
+
+### 1:47 8 · Said versus did
+
+- `1:48` And every action is labelled with the tool call the agent announced.
+- `1:52` Here, six happened during none of them.
+
+### 1:55 9 · How it's built
+
+- `1:56` It's written in Go with no third-party dependencies, and tested against the real kernel on two processor architectures.
+
+### 2:05 Thank you
+
+- `2:06` That's GlassJail. It's all on GitHub.
