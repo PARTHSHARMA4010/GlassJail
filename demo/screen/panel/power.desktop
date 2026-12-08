@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=power
+Icon=system-shutdown-symbolic
+Exec=true
+NoDisplay=true

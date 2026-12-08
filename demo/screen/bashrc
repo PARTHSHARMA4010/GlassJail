@@ -1,0 +1,14 @@
+# The demo's shell. Every terminal tab keeps a log of what it showed, and a
+# note of when each command finished, so the recording can wait for a
+# command the way a person would and know what it printed.
+export PATH="$HOME/.local/bin:$PATH"
+export BROWSER="$HOME/.local/bin/demo-browser"
+mkdir -p /tmp/demo
+if [ -z "$DEMO_LOG" ] && [ -t 0 ]; then
+  export DEMO_LOG="/tmp/demo/term-$(date +%s%N).log"
+  exec script -q -f "$DEMO_LOG"
+fi
+# The window title follows the directory, as Ubuntu's own shell sets it.
+PS1='\[\e]0;dev@glassjail: \w\a\]\[\e[1;32m\]dev@glassjail\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+HISTFILE=/tmp/demo/history
+PROMPT_COMMAND='printf "%s %s\n" "$DEMO_LOG" "$(date +%s.%N)" >> /tmp/demo/prompts'

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=volume
+Icon=audio-volume-high-symbolic
+Exec=true
+NoDisplay=true

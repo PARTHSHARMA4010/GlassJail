@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GlassJail — slides</title>
+<!-- The deck shown in the demo recording, presented full screen and moved
+     through with the arrow keys. ?deck=short shows the short cut's slides. -->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; background: #000; overflow: hidden; cursor: none; }
+  body { font-family: Inter, "Inter Display", system-ui, sans-serif; color: #111827; -webkit-font-smoothing: antialiased; }
+  .slide { position: absolute; inset: 0; background: #fff; display: none; padding: 92px 120px 80px; }
+  .slide.on { display: block; }
+  h1 { font-size: 66px; line-height: 1.08; font-weight: 700; letter-spacing: -.02em; }
+  h2 { font-size: 30px; font-weight: 500; color: #4b5563; margin-top: 18px; }
+  ul { margin-top: 56px; list-style: none; }
+  li { font-size: 36px; line-height: 1.35; margin: 0 0 26px; padding-left: 44px; position: relative; }
+  li::before { content: ""; position: absolute; left: 4px; top: 18px; width: 14px; height: 14px; border-radius: 3px; background: #16a34a; }
+  li small { display: block; font-size: 27px; color: #6b7280; margin-top: 4px; }
+  .note { position: absolute; left: 120px; right: 120px; bottom: 120px; font-size: 30px; color: #374151;
+          border-top: 2px solid #e5e7eb; padding-top: 26px; }
+  .note b { color: #111827; }
+  .foot { position: absolute; left: 120px; right: 120px; bottom: 42px; display: flex; justify-content: space-between;
+          font-size: 20px; color: #9ca3af; }
+  code { font-family: "JetBrains Mono", monospace; font-size: .9em; background: #f3f4f6; padding: 2px 10px; border-radius: 6px; }
+
+  /* Title slide */
+  .title { display: none; background: #0f1a14; color: #fff; }
+  .title.on { display: flex; flex-direction: column; justify-content: center; }
+  .title .mark { width: 22px; height: 22px; border-radius: 6px; background: #22c55e; display: inline-block; margin-right: 18px; vertical-align: 6px; }
+  .title h1 { font-size: 120px; letter-spacing: -.035em; }
+  .title h2 { color: #d1fae5; font-size: 40px; font-weight: 400; margin-top: 26px; }
+  .title p { margin-top: 70px; font-size: 26px; color: #86efac; font-family: "JetBrains Mono", monospace; }
+
+  /* Diagrams */
+  .flow { margin-top: 70px; display: grid; grid-template-columns: 1fr 80px 1.5fr 80px 1fr; align-items: center; }
+  .box { border: 2.5px solid #d1d5db; border-radius: 16px; padding: 30px 32px; background: #f9fafb; }
+  .box h3 { font-size: 30px; font-weight: 650; }
+  .box p { font-size: 24px; color: #4b5563; margin-top: 8px; line-height: 1.35; }
+  .box.gj { border-color: #16a34a; background: #f0fdf4; }
+  .box.gj div { margin-top: 18px; font-size: 25px; line-height: 1.5; }
+  .box.gj div b { color: #15803d; }
+  .arrow { text-align: center; font-size: 46px; color: #9ca3af; }
+  .sub { margin-top: 40px; font-size: 28px; color: #4b5563; }
+
+  .steps { margin-top: 54px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px; }
+  .steps .box h3 { font-family: "JetBrains Mono", monospace; font-size: 25px; font-weight: 600; }
+  .steps .box.bad { border-color: #dc2626; background: #fef2f2; }
+  .steps .box.bad h3 { color: #b91c1c; }
+  .who { font-size: 18px; letter-spacing: .14em; text-transform: uppercase; color: #6b7280; font-weight: 650; margin-bottom: 10px; }
+  .fix { margin-top: 34px; border: 2.5px solid #16a34a; background: #f0fdf4; border-radius: 16px; padding: 26px 32px;
+         font-size: 30px; line-height: 1.4; }
+  .fix b { color: #15803d; }
+
+  .stats { margin-top: 64px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 28px 60px; }
+  .stats div { border-left: 6px solid #16a34a; padding: 6px 0 6px 28px; }
+  .stats b { display: block; font-size: 72px; font-weight: 700; letter-spacing: -.02em; }
+  .stats span { font-size: 28px; color: #4b5563; }
+</style>
+</head>
+<body>
+
+<section class="slide title" data-id="title">
+  <h1><span class="mark"></span>GlassJail</h1>
+  <h2>See and control everything your AI coding agent does</h2>
+  <p>github.com/PARTHSHARMA4010/GlassJail</p>
+</section>
+
+<section class="slide" data-id="problem">
+  <h1>The problem</h1>
+  <ul>
+    <li>Coding agents run commands on your machine, as you</li>
+    <li>So they can read your keys and credentials</li>
+    <li>They can change any file<small>including a git hook, which runs the next time you commit</small></li>
+    <li>And they can reach any server, with no record of where</li>
+  </ul>
+  <div class="note"><b>Today:</b> a container, which takes your tools away, or a rules file that nothing enforces.</div>
+  <div class="foot"><span>GlassJail</span><span>2</span></div>
+</section>
+
+<section class="slide" data-id="how">
+  <h1>How it works</h1>
+  <div class="flow">
+    <div class="box"><h3>AI agent</h3><p>Claude Code, a script, anything</p></div>
+    <div class="arrow">→</div>
+    <div class="box gj"><h3>GlassJail</h3>
+      <div><b>Walls</b> · the kernel limits files, programs and ports</div>
+      <div><b>Doorman</b> · a new address waits for your answer</div>
+      <div><b>Recorder</b> · every program, connection and file change</div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="box"><h3>Your machine</h3><p>Your files, your tools, your network</p></div>
+  </div>
+  <div class="sub">One static Go binary · no root · no container</div>
+  <div class="foot"><span>GlassJail</span><span>3</span></div>
+</section>
+
+<section class="slide" data-id="hard">
+  <h1>The hard part: deciding isn't enough</h1>
+  <div class="steps">
+    <div class="box"><div class="who">The agent</div><h3>open("notes.txt")</h3><p>The kernel pauses the call and asks GlassJail.</p></div>
+    <div class="box"><div class="who">GlassJail</div><h3>reads the name: OK</h3><p>Straight out of the agent's memory.</p></div>
+    <div class="box bad"><div class="who">Meanwhile</div><h3>name → .git/hooks/…</h3><p>Another thread changes it before the kernel reads it again.</p></div>
+  </div>
+  <div class="fix"><b>The fix:</b> GlassJail performs the call itself, on exactly what it checked. The kernel never reads it a second time.</div>
+  <div class="foot"><span>GlassJail</span><span>4</span></div>
+</section>
+
+<section class="slide" data-id="built">
+  <h1>How it's built</h1>
+  <div class="stats">
+    <div><b>0</b><span>third-party dependencies</span></div>
+    <div><b>11,000</b><span>lines of Go</span></div>
+    <div><b>7,500</b><span>lines of tests, on the real kernel</span></div>
+    <div><b>2</b><span>CPU architectures in CI, plus browser tests</span></div>
+  </div>
+  <div class="foot"><span>GlassJail</span><span>5</span></div>
+</section>
+
+<section class="slide title" data-id="thanks">
+  <h1><span class="mark"></span>Thanks!</h1>
+  <h2>GlassJail is open source</h2>
+  <p>github.com/PARTHSHARMA4010/GlassJail</p>
+</section>
+
+<script>
+  const decks = { long: ["title", "problem", "how", "hard", "built", "thanks"], short: ["title", "problem", "hard", "thanks"] };
+  const order = decks[new URLSearchParams(location.search).get("deck")] || decks.long;
+  const slides = order.map((id) => document.querySelector(`[data-id="${id}"]`));
+  // Slide numbers follow the deck being shown.
+  slides.forEach((s, i) => { const n = s.querySelector(".foot span:last-child"); if (n) n.textContent = i + 1; });
+  let at = 0;
+  const show = () => slides.forEach((s, i) => s.classList.toggle("on", i === at));
+  addEventListener("keydown", (e) => {
+    if (["ArrowRight", "PageDown", " "].includes(e.key)) at = Math.min(at + 1, slides.length - 1);
+    if (["ArrowLeft", "PageUp"].includes(e.key)) at = Math.max(at - 1, 0);
+    show();
+  });
+  show();
+</script>
+</body>
+</html>

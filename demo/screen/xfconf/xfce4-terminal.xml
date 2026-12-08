@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-terminal" version="1.0">
+  <property name="font-name" type="string" value="JetBrains Mono 15"/>
+  <property name="font-use-system" type="bool" value="false"/>
+  <property name="font-allow-bold" type="bool" value="true"/>
+  <property name="misc-menubar-default" type="bool" value="false"/>
+  <property name="misc-toolbar-default" type="bool" value="false"/>
+  <property name="misc-borders-default" type="bool" value="true"/>
+  <property name="scrolling-bar" type="string" value="TERMINAL_SCROLLBAR_NONE"/>
+  <property name="scrolling-unlimited" type="bool" value="true"/>
+  <property name="misc-default-geometry" type="string" value="150x36"/>
+  <property name="misc-confirm-close" type="bool" value="false"/>
+  <property name="misc-tab-close-buttons" type="bool" value="false"/>
+  <property name="misc-cursor-blinks" type="bool" value="true"/>
+  <property name="misc-cursor-shape" type="string" value="TERMINAL_CURSOR_SHAPE_BLOCK"/>
+  <property name="misc-bell" type="bool" value="false"/>
+  <property name="misc-show-unsafe-paste-dialog" type="bool" value="false"/>
+  <property name="color-use-theme" type="bool" value="false"/>
+  <property name="color-foreground" type="string" value="#d4d9e1"/>
+  <property name="color-background" type="string" value="#15171c"/>
+  <property name="color-cursor" type="string" value="#3ddc97"/>
+  <property name="color-cursor-use-default" type="bool" value="false"/>
+  <property name="color-bold-is-bright" type="bool" value="false"/>
+  <property name="color-palette" type="string" value="#20232a;#f26d6d;#3ddc97;#f5b945;#5aa9ff;#c792ea;#56d4dd;#d4d9e1;#5c6370;#ff8a8a;#6ee7b7;#ffd27a;#7dc3ff;#d8b4fe;#7ee8f0;#ffffff"/>
+  <property name="tab-activity-color" type="string" value="#3ddc97"/>
+  <property name="title-mode" type="string" value="TERMINAL_TITLE_REPLACE"/>
+</channel>

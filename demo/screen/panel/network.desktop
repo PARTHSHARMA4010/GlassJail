@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=network
+Icon=network-wired-symbolic
+Exec=true
+NoDisplay=true

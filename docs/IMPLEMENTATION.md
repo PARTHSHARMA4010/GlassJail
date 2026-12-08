@@ -621,4 +621,16 @@ three that restore the repository's own GitHub login.
   is being spoken about and the rest blurred. Captions measure within a
   frame or two of their words. The script and `.srt` subtitles are generated
   from the same source, so none of the three can drift from the others.
+- **2026-12-08 (demo, recorded):** it still looked generated, layers moving
+  over a web page, so the demo is now a screen recording and the pipeline
+  above is gone. An Ubuntu desktop runs in the VM; a terminal is typed into,
+  the real dashboard is clicked in a real browser, and a few plain slides
+  are turned. Each version is one take, while `demo/screen/director.mjs`
+  drives the keyboard and mouse to a script whose voice was made first, and
+  the numbers it speaks are read off the screen during the take. Recording
+  it turned up two bugs. The dashboard showed a session that had exited as
+  incomplete, because watchers heard it had ended before its exit status
+  was saved (D66). And under a strict policy, connections through the proxy
+  were not attributed to the tool call they happened in, so a call that
+  fetched a page listed only a name-service socket (D67).
 

@@ -1,0 +1,16 @@
+#!/bin/sh
+# The demo's browser: Chromium with a profile of its own, opened the way
+# `glassjail ui -open` opens anyone's browser. The debugging port lets the
+# recording find where things are on the page; the clicks themselves are
+# real mouse clicks. --disable-infobars drops the "Chrome for Testing" bar
+# this build shows on every window, which would say nothing about GlassJail.
+# The 1.25 scale is a laptop screen's: the dashboard reads at a size that
+# still works when the video is watched on a phone.
+# Chromium built without Google's keys says so in a bar on every window;
+# telling it there are none on purpose keeps the bar away.
+export GOOGLE_API_KEY=no GOOGLE_DEFAULT_CLIENT_ID=no GOOGLE_DEFAULT_CLIENT_SECRET=no
+exec /opt/demo-chromium/chrome --user-data-dir="$HOME/.config/demo-chromium" \
+  --no-first-run --no-default-browser-check --password-store=basic --disable-sync \
+  --remote-debugging-port=9222 --start-maximized --hide-crash-restore-bubble --disable-infobars \
+  --force-device-scale-factor=1.25 \
+  --disable-features=Translate,MediaRouter,OptimizationHints "$@" >/dev/null 2>&1

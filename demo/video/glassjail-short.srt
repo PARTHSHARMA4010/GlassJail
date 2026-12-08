@@ -1,87 +1,112 @@
 1
-00:00:01,400 --> 00:00:07,773
-This is GlassJail: kernel walls, live approvals, and a complete record, for AI coding agents.
+00:00:00,930 --> 00:00:04,955
+This is GlassJail, a sandbox
+I built for AI coding agents.
 
 2
-00:00:09,523 --> 00:00:14,101
-Coding agents run commands as you. Whatever you can read, they can read.
+00:00:04,955 --> 00:00:09,535
+It walls them in, asks me before
+anything new reaches the network,
 
 3
-00:00:14,351 --> 00:00:20,112
-Whatever you can change, they can change, including a git hook that runs on your next commit.
+00:00:09,535 --> 00:00:11,332
+and records everything.
 
 4
-00:00:20,362 --> 00:00:24,966
-And they can reach anything on the internet, with no record of where they went.
+00:00:11,689 --> 00:00:15,846
+Coding agents run as you. They can
+read your keys, change any file,
 
 5
-00:00:25,216 --> 00:00:31,083
-Today the choice is a container, which takes your tools away, or rules that nothing enforces.
+00:00:15,846 --> 00:00:20,574
+including a git hook that runs on your
+next commit, and reach any server.
 
 6
-00:00:32,832 --> 00:00:38,554
-GlassJail is one small program that runs your agent for you. No root, no container.
+00:00:20,798 --> 00:00:24,675
+Let me try to read my SSH
+key, from inside GlassJail.
 
 7
-00:00:38,804 --> 00:00:46,708
-The kernel walls it in, a new address waits for your answer, everything is recorded, and what it said is compared with what it did.
+00:00:26,946 --> 00:00:30,137
+Permission denied. The key
+isn't inside the walls.
 
 8
-00:00:48,458 --> 00:00:51,803
-Inside GlassJail, the private key is out of reach.
+00:00:30,495 --> 00:00:34,234
+Now a sneaky one: writing a
+git hook, in my own project.
 
 9
-00:00:52,053 --> 00:00:55,367
-And the git hook is refused, with the reason recorded.
+00:00:37,511 --> 00:00:40,116
+Refused, and it tells me exactly why.
 
 10
-00:00:57,117 --> 00:01:00,705
-The hard part: the file name lives in the agent's memory.
+00:00:40,476 --> 00:00:43,928
+The hard part: the file name
+lives in the agent's memory,
 
 11
-00:01:00,955 --> 00:01:08,092
-If GlassJail handed the call back, the kernel would read it a second time, and a program could change it in between.
+00:00:43,928 --> 00:00:47,156
+so it could change after
+GlassJail has checked it.
 
 12
-00:01:09,842 --> 00:01:14,839
-In this test, 32 of four hundred opens landed on the protected file.
+00:00:47,379 --> 00:00:51,628
+I wrote a test for exactly that.
+This branch has my fix taken out.
 
 13
-00:01:16,590 --> 00:01:23,029
-So GlassJail does the work itself, on exactly what it checked. Now the tests pass every time.
+00:00:54,364 --> 00:00:59,080
+One thread opens a file it's allowed to,
+while another keeps swapping the name.
 
 14
-00:01:24,778 --> 00:01:29,935
-With a strict policy, the network has one door. An allowed address goes straight through.
+00:00:59,080 --> 00:01:00,414
+Four hundred times.
 
 15
-00:01:30,185 --> 00:01:33,647
-A denied one is refused, with the reason written down.
+00:01:02,743 --> 00:01:04,996
+35 of those opens got through.
 
 16
-00:01:35,397 --> 00:01:39,359
-An address the policy has never seen waits for you in the dashboard.
+00:01:05,312 --> 00:01:09,792
+With the fix, GlassJail does the work
+itself, on exactly what it checked.
 
 17
-00:01:39,608 --> 00:01:42,298
-Allow it once, for the session, or always.
+00:01:10,148 --> 00:01:11,730
+All four races pass.
 
 18
-00:01:44,149 --> 00:01:46,878
-It goes through, and the answer is recorded.
+00:01:12,089 --> 00:01:16,948
+Now the network. This strict policy
+sends every connection through one door.
 
 19
-00:01:48,627 --> 00:01:52,710
-And every action is labelled with the tool call the agent announced.
+00:01:18,555 --> 00:01:23,952
+example.com isn't in my policy, so instead
+of failing, the request waits for me.
 
 20
-00:01:52,960 --> 00:01:55,161
-Here, six happened during none of them.
+00:01:26,703 --> 00:01:28,500
+I'll answer it from the dashboard.
 
 21
-00:01:56,912 --> 00:02:04,466
-It's written in Go with no third-party dependencies, and tested against the real kernel on two processor architectures.
+00:01:32,243 --> 00:01:36,073
+Allow once, for this session,
+or always. I'll go with always.
 
 22
-00:02:06,215 --> 00:02:08,770
-That's GlassJail. It's all on GitHub.
+00:01:38,473 --> 00:01:41,972
+And it's all on the record: where
+it connected, with my answer,
+
+23
+00:01:41,972 --> 00:01:43,560
+and every program it ran.
+
+24
+00:01:43,911 --> 00:01:47,029
+That's GlassJail. It's
+open source on GitHub.
