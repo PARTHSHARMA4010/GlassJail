@@ -28,10 +28,20 @@ const (
 // idPattern matches session IDs such as 20261204-183012-a1b2.
 var idPattern = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$`)
 
+// Format is what a recording made by this build holds, for readers that
+// need to know what an older one lacks. Recordings from before it was
+// written down are format 1.
+const Format = FormatProxyCalls
+
+// FormatProxyCalls is the first format in which the proxy's connections
+// carry the tool call they were asked for during.
+const FormatProxyCalls = 2
+
 // Session describes one `glassjail run`.
 type Session struct {
 	ID           string    `json:"id"`
 	Version      string    `json:"glassjail_version"`
+	Format       int       `json:"format,omitempty"` // see Format; none means 1
 	Started      time.Time `json:"started"`
 	Ended        time.Time `json:"ended,omitzero"`
 	Argv         []string  `json:"argv"`
@@ -115,6 +125,7 @@ func (s *Store) Start(sess Session) (*Recorder, error) {
 	if !idPattern.MatchString(sess.ID) {
 		return nil, fmt.Errorf("record: invalid session ID %q", sess.ID)
 	}
+	sess.Format = Format
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("record: %w", err)
 	}

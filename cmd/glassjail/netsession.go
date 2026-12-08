@@ -22,15 +22,16 @@ import (
 // netSession is the network side of a running session: the egress proxy,
 // the approval broker, and the control socket that watchers connect to.
 type netSession struct {
-	proxy    *egress.Proxy
-	proxyLn  net.Listener
-	ctl      *control.Server
-	ctlLn    net.Listener
-	port     int      // the proxy's TCP port on 127.0.0.1
-	env      []string // proxy settings for the confined command
-	cleanup  []string // files to remove at the end
-	approver bool     // unknown destinations wait for a person
-	stopOnce sync.Once
+	proxy     *egress.Proxy
+	proxyLn   net.Listener
+	ctl       *control.Server
+	ctlLn     net.Listener
+	port      int      // the proxy's TCP port on 127.0.0.1
+	env       []string // proxy settings for the confined command
+	cleanup   []string // files to remove at the end
+	approver  bool     // unknown destinations wait for a person
+	stopOnce  sync.Once
+	closeOnce sync.Once
 }
 
 type netParams struct {
@@ -158,15 +159,25 @@ func (n *netSession) publish(ev any) {
 	}
 }
 
-// stop ends the proxy, tells watchers the session is over, and removes the
-// control files. It is safe to call more than once.
+// stop ends the proxy, the last part of the network side to emit events: a
+// tunnel reports the bytes it moved as it closes. Watchers stay connected,
+// and still see those events. It is safe to call more than once.
 func (n *netSession) stop() {
-	n.stopOnce.Do(func() {
+	n.stopOnce.Do(func() { n.proxy.Close() })
+}
+
+// close tells watchers the session is over and removes the control files,
+// stopping the proxy first if that has not happened yet. It belongs after
+// the session's record is final: a watcher told the session ended may look
+// it up straight away, as the dashboard does, and must find how it ended.
+// It is safe to call more than once.
+func (n *netSession) close() {
+	n.stop()
+	n.closeOnce.Do(func() {
 		if n.ctl != nil {
 			n.ctl.Close()
 			time.Sleep(50 * time.Millisecond) // let the farewell reach watchers
 		}
-		n.proxy.Close()
 		for _, path := range n.cleanup {
 			os.Remove(path)
 		}

@@ -231,12 +231,15 @@ func runCmd(args []string) int {
 	// finish closes the session's record. Everything that emits events has
 	// to be stopped first: the proxy reports the bytes a tunnel moved when
 	// it ends, and an announcement can still be sitting in the socket.
+	// Watchers are told the session is over only after that, once the
+	// record says how it ended.
 	finish := func(code int) int {
 		if announcements != nil {
 			announcements.Close()
 		}
 		if ns != nil {
 			ns.stop()
+			defer ns.close()
 		}
 		if rec == nil {
 			return code
@@ -270,7 +273,7 @@ func runCmd(args []string) int {
 			errorf("%v", err)
 			return finish(sandbox.ExitInternal)
 		}
-		defer ns.stop()
+		defer ns.close()
 		opts.Walls.Connect = append(opts.Walls.Connect, uint16(ns.port))
 		opts.Env = withEnv(opts.Env, ns.env)
 		ns.serve()
@@ -355,6 +358,11 @@ func attribute(ev any, tracker *intent.Tracker) any {
 		return e
 	case sandbox.FileEvent:
 		e.Tool, e.Call = call.Label(), call.Seq
+		return e
+	case egress.Event:
+		if e.Kind == egress.KindNet {
+			e.Tool, e.Call = call.Label(), call.Seq
+		}
 		return e
 	default:
 		return ev

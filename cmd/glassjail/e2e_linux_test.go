@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/PARTHSHARMA4010/GlassJail/internal/control"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kernel"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/kerneltest"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/policy"
@@ -40,6 +42,10 @@ func TestMain(m *testing.M) {
 	// would run again inside the sandbox instead.
 	if len(os.Args) > 1 && os.Args[1] == "tool-call" {
 		os.Exit(toolCallCmd(os.Stdout, os.Args[2:]))
+	}
+	// And a test may run it as 'glassjail run', in a process of its own.
+	if len(os.Args) > 1 && os.Args[1] == "run" {
+		os.Exit(runCmd(os.Args[2:]))
 	}
 	os.Exit(m.Run())
 }
@@ -244,5 +250,117 @@ func TestEndToEndNetworkThroughProxy(t *testing.T) {
 	// refusal is explained rather than just failing inside the command.
 	if d := dest[target+" direct"]; d.Denied == 0 {
 		t.Errorf("the direct connection to %s is not recorded as refused: %+v", target, d)
+	}
+}
+
+// A watcher told that the session has ended finds it finished. The
+// dashboard looks the session up again the moment it is told, and showed a
+// session that had exited as incomplete while the farewell went out before
+// the exit status was saved.
+func TestWatchersHearOfTheEndOnceTheRecordIsFinal(t *testing.T) {
+	features := kernel.Probe()
+	kerneltest.Require(t, features.SeccompNotif, "seccomp user-notify")
+	kerneltest.Require(t, features.LandlockABI >= minProxyABI, "Landlock ABI 4 (TCP rules)")
+
+	home := privateHome(t)
+	project, gate := filepath.Join(home, "project"), filepath.Join(home, "gate")
+	for _, dir := range []string{project, gate} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pol := policy.Policy{
+		Version: 1,
+		Filesystem: policy.Filesystem{
+			Read:    []string{"/etc", "/proc", "/sys", gate},
+			Execute: []string{"/usr", "/bin", "/lib", "/lib64"},
+		},
+		Network: &policy.Network{
+			Connect: []uint16{}, Bind: []uint16{},
+			Proxy: &policy.Proxy{Default: "deny"},
+		},
+		Env: policy.Env{Pass: []string{"PATH"}},
+	}
+	data, err := json.MarshalIndent(pol, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyPath := filepath.Join(project, policy.FileName)
+	if err := os.WriteFile(policyPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	trust, err := policy.DefaultTrustStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	canon, _ := policy.Canonical(policyPath)
+	if err := trust.Trust(canon, data); err != nil {
+		t.Fatal(err)
+	}
+
+	// GlassJail runs in a process of its own, as it does for real: it turns
+	// a watcher from inside its own process tree away, as part of the
+	// sandbox. The command waits to be let go, so it is still running when
+	// the watcher arrives.
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := filepath.Join(gate, "go")
+	out := &syncBuffer{}
+	cmd := exec.Command(exe, "run", "-policy", policyPath, "-project", project, "-q", "--",
+		"/bin/sh", "-c", `while [ ! -e "$1" ]; do sleep 0.01; done; exit 7`, "sh", release)
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill() // if the test fails before the session ends
+
+	store, err := record.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sess *record.Session
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if sess, err = findWatchable(store, ""); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the session never took a watcher: %v\n%s", err, out)
+		}
+	}
+	c, err := dialSession(store, sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	if err := os.WriteFile(release, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		m, err := c.Next()
+		if err != nil {
+			t.Fatalf("the session went away without saying it had ended: %v\n%s", err, out)
+		}
+		if m.Type == control.TypeBye {
+			break
+		}
+	}
+	got, err := store.Find(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Finished() || *got.ExitCode != 7 {
+		saved := "no exit status"
+		if got.Finished() {
+			saved = fmt.Sprintf("exit %d", *got.ExitCode)
+		}
+		t.Errorf("when the watcher heard the session had ended, its record had %s; want exit 7", saved)
+	}
+
+	err = cmd.Wait()
+	if code := cmd.ProcessState.ExitCode(); code != 7 {
+		t.Errorf("glassjail run exited with %d (%v), want the command's 7\n%s", code, err, out)
 	}
 }

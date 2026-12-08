@@ -35,6 +35,12 @@ type Event struct {
 	Received int64     `json:"received,omitempty"` // bytes from the destination to the command
 	Millis   int64     `json:"millis,omitempty"`   // how long the connection lasted
 	Err      string    `json:"error,omitempty"`
+	// Tool names the agent tool call a connection was asked for during,
+	// when the agent announced one, and Call its number, as on the
+	// sandbox's own events. Only the decision carries them: the end comes
+	// when the tunnel closes, which can be after the call has finished.
+	Tool string `json:"tool,omitempty"`
+	Call int    `json:"call,omitempty"`
 }
 
 // Dest is "host:port".

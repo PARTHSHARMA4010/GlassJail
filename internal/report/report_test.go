@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/egress"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/intent"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/sandbox"
 )
@@ -57,6 +58,47 @@ func TestBuild(t *testing.T) {
 	}
 	if len(s.Timeline) != 4 {
 		t.Errorf("timeline has %d entries, want 4 (missing lookups excluded)", len(s.Timeline))
+	}
+}
+
+// A connection through the proxy belongs to the tool call it was asked for
+// during, like everything else, and one asked for during none is counted
+// apart. A recording made before connections carried their call leaves them
+// out, rather than counting every one of them as unannounced.
+func TestIntentCountsConnectionsThroughTheProxy(t *testing.T) {
+	at := func(ms int) time.Time { return t0.Add(time.Duration(ms) * time.Millisecond) }
+	tools := []intent.Event{
+		{Time: at(0), Kind: intent.KindTool, Phase: intent.PhaseStart, Seq: 1, Tool: "Bash", Detail: "curl https://github.com"},
+		{Time: at(50), Kind: intent.KindTool, Phase: intent.PhaseEnd, Seq: 1, Tool: "Bash"},
+	}
+	nets := []egress.Event{
+		{Time: at(10), Kind: egress.KindNet, Conn: 1, Host: "github.com", Port: 443, Decision: egress.DecisionAllow, Tool: "Bash", Call: 1},
+		{Time: at(40), Kind: egress.KindNetEnd, Conn: 1, Host: "github.com", Port: 443, Sent: 900, Received: 5000},
+		{Time: at(60), Kind: egress.KindNet, Conn: 2, Host: "example.com", Port: 443, Decision: egress.DecisionDeny},
+	}
+	direct := []sandbox.ConnectEvent{
+		{Time: at(5), Kind: sandbox.KindConnect, UnixPath: "/var/run/nscd/socket", Decision: sandbox.DecisionAllow, Tool: "Bash", Call: 1},
+	}
+	sess := sampleSession()
+	sess.Format = record.Format
+
+	in := Build(sess, nil, nets, direct, nil, tools).Intent
+	if len(in.Calls) != 1 {
+		t.Fatalf("calls = %+v, want one", in.Calls)
+	}
+	bash := in.Calls[0]
+	want := []string{"github.com:443", "local socket /var/run/nscd/socket"}
+	if bash.Network != 2 || bash.Refusals != 0 || !slices.Equal(bash.Destinations, want) {
+		t.Errorf("the call = %+v; want 2 connections, %q, the tunnel's end not counted as another", bash, want)
+	}
+	if in.Unannounced != 1 || in.UnannouncedNetwork != 1 {
+		t.Errorf("unannounced = %d (%d connections), want 1: the refused example.com", in.Unannounced, in.UnannouncedNetwork)
+	}
+
+	sess.Format = 0 // recorded before connections through the proxy carried their call
+	old := Build(sess, nil, nets, direct, nil, tools).Intent
+	if old.Calls[0].Network != 1 || old.Unannounced != 0 {
+		t.Errorf("an older recording = %+v; its proxy connections must be left out", old)
 	}
 }
 

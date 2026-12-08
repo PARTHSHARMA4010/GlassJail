@@ -114,6 +114,10 @@ Tool calls 2 announced, 9 actions during none of them
   Some of that is normal: a session starts before the first call and ends after the last.
 ```
 
+That run went straight to the network. Under a strict policy, connections
+go through GlassJail's proxy, and are labelled the same way under the name
+the program asked for — `reached archive.ubuntu.com:443`.
+
 **An announcement is a claim, and nothing is trusted on its account.** A
 confined command can say anything, or nothing at all. Announcements only
 label the record; they never grant anything, and a tool call that claims to

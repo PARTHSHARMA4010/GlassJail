@@ -14,6 +14,8 @@ import (
 
 	"github.com/PARTHSHARMA4010/GlassJail/internal/approve"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/control"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/egress"
+	"github.com/PARTHSHARMA4010/GlassJail/internal/intent"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/policy"
 	"github.com/PARTHSHARMA4010/GlassJail/internal/record"
 )
@@ -175,6 +177,25 @@ func TestWatchRejectedConnection(t *testing.T) {
 	stdin, _ := io.Pipe()
 	if code := runWatch(stdin, &syncBuffer{}, c, false); code != 1 {
 		t.Errorf("exit code = %d, want 1 for a refused connection", code)
+	}
+}
+
+// A connection through the proxy is labelled with the tool call it was asked
+// for during, as a program or a file change is. The report of its end is not
+// another action, and stays unlabelled.
+func TestAttributeLabelsConnectionsThroughTheProxy(t *testing.T) {
+	tracker := intent.NewTracker()
+	start := intent.Announcement{Phase: intent.PhaseStart, Tool: "Bash", Detail: "curl https://github.com"}
+	if _, err := tracker.Apply(start, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	decision := attribute(egress.Event{Kind: egress.KindNet, Host: "github.com", Port: 443, Decision: egress.DecisionAllow}, tracker).(egress.Event)
+	if decision.Call != 1 || decision.Tool == "" {
+		t.Errorf("decision = %+v, want it labelled with call 1", decision)
+	}
+	end := attribute(egress.Event{Kind: egress.KindNetEnd, Host: "github.com", Port: 443}, tracker).(egress.Event)
+	if end.Call != 0 || end.Tool != "" {
+		t.Errorf("end = %+v, want it unlabelled", end)
 	}
 }
 

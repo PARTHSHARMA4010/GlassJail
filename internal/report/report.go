@@ -130,7 +130,7 @@ func Build(sess record.Session, events []sandbox.Event, netEvents []egress.Event
 	s := &Summary{Session: sess}
 	s.Destinations, s.LocalSockets = summarizeNetwork(netEvents, direct)
 	s.Files = summarizeFiles(files)
-	s.Intent = summarizeIntent(tools, events, direct, files)
+	s.Intent = summarizeIntent(tools, events, netEvents, direct, files, sess.Format >= record.FormatProxyCalls)
 	runs := map[string]int{}
 	nodes := map[int]*Node{}
 	var order []*Node
@@ -281,8 +281,11 @@ const maxBusiest = 10
 const maxDestinationsPerCall = 5
 
 // summarizeIntent sets what the agent announced beside what was recorded.
-func summarizeIntent(tools []intent.Event, execs []sandbox.Event,
-	direct []sandbox.ConnectEvent, files []sandbox.FileEvent) Intent {
+// proxyCalls says the proxy's connections carry their tool call; in a
+// recording made before they did, they are left out rather than all
+// counted as unannounced.
+func summarizeIntent(tools []intent.Event, execs []sandbox.Event, nets []egress.Event,
+	direct []sandbox.ConnectEvent, files []sandbox.FileEvent, proxyCalls bool) Intent {
 
 	var out Intent
 	bySeq := map[int]*ToolCall{}
@@ -335,6 +338,13 @@ func summarizeIntent(tools []intent.Event, execs []sandbox.Event,
 	for _, e := range execs {
 		if !e.Missing {
 			count(e.Call, "program", false, "")
+		}
+	}
+	// Through the proxy first: under a strict policy, that is where the
+	// traffic is, and a call's destinations are listed in this order.
+	for _, e := range nets {
+		if proxyCalls && e.Kind == egress.KindNet {
+			count(e.Call, "network", e.Decision == egress.DecisionDeny, e.Dest())
 		}
 	}
 	for _, e := range direct {
